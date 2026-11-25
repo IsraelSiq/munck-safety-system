@@ -19,7 +19,10 @@ from munck_safety.models import EventKind, SafetyEvent
 
 log = get_logger(__name__)
 
-_ALARM_KINDS = {EventKind.INTRUSION_START}
+# Nível 2 — Perigo iminente: alarme sonoro pleno + snapshot
+_ALARM_KINDS    = {EventKind.INTRUSION_START}
+# Nível 1 — Atenção: só registro em log (sem som, sem parar operação)
+_ATTENTION_KINDS = {EventKind.ATTENTION_START}
 _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
 
 
@@ -37,9 +40,14 @@ class AlarmManager:
     def handle(self, event: SafetyEvent) -> None:
         self._log_event(event)
         snapshot_path: str | None = None
+
         if event.kind in _ALARM_KINDS:
-            # Som em thread separada para não bloquear loop principal
+            # Nível 2 — PERIGO: alarme sonoro pleno em thread separada
             threading.Thread(target=self._play_alarm, daemon=True).start()
+        elif event.kind in _ATTENTION_KINDS:
+            # Nível 1 — ATENÇÃO: beep suave único (não bloqueia)
+            threading.Thread(target=self._play_attention, daemon=True).start()
+
         if event.kind in _SNAPSHOT_KINDS and self._cfg.save_snapshots:
             snapshot_path = self._save_snapshot(event)
         if self._store is not None:
@@ -71,12 +79,29 @@ class AlarmManager:
     def _play_winsound(self) -> None:
         try:
             import winsound
-            # Beep audível: 1000 Hz por 300ms, 3 vezes
+            # Beep audível: 1000 Hz por 300ms, 3 vezes — PERIGO
             for _ in range(3):
                 winsound.Beep(1000, 300)
         except Exception as exc:
             log.warning("alarm_winsound_error", error=str(exc))
             print("\a", end="", flush=True)
+
+    def _play_attention(self) -> None:
+        """Alerta leve de atenção — Nível 1. Tom suave, uma vez."""
+        if self._sound_backend == "winsound":
+            try:
+                import winsound
+                winsound.Beep(600, 150)   # 600 Hz, 150ms — discreto
+            except Exception:
+                pass
+        elif self._sound_backend == "pygame":
+            try:
+                import pygame  # type: ignore[import-untyped]
+                # Sem arquivo de som — apenas beep de terminal
+                print("\a", end="", flush=True)
+            except Exception:
+                pass
+        # backend "beep": sem som para não inundar o terminal
 
     def _save_snapshot(self, event: SafetyEvent) -> str | None:
         if event.frame is None:

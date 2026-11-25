@@ -23,12 +23,20 @@ class ZoneConfig(BaseModel):
     camera_id: str
     label: str = "zona"
     points: list[ZonePoint]
+    level: str = "critical"   # "attention" | "critical"
 
     @field_validator("points")
     @classmethod
     def _min_points(cls, v: list[ZonePoint]) -> list[ZonePoint]:
         if len(v) < 3:
             raise ValueError("Uma zona precisa de ao menos 3 pontos.")
+        return v
+
+    @field_validator("level")
+    @classmethod
+    def _valid_level(cls, v: str) -> str:
+        if v not in ("attention", "critical"):
+            raise ValueError("level deve ser 'attention' ou 'critical'.")
         return v
 
 

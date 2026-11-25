@@ -22,7 +22,7 @@ from shapely.geometry import Point, Polygon
 from munck_safety.config import RulesConfig, ZoneConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
-    Detection, EventKind, SafetyEvent, Severity, Zone,
+    Detection, EventKind, SafetyEvent, Severity, Zone, ZoneLevel,
 )
 
 log = get_logger(__name__)
@@ -151,16 +151,28 @@ class RulesEngine:
                 return
             state.active = True
             state.last_event_ts = now
+
+            if zone.level == ZoneLevel.CRITICAL:
+                kind     = EventKind.INTRUSION_START
+                severity = Severity.CRITICAL
+                msg = (
+                    f"PERIGO IMINENTE: pessoa #{state.track_id} "
+                    f"na zona critica '{zone.label}' (camera {camera_id})."
+                )
+            else:  # ATTENTION
+                kind     = EventKind.ATTENTION_START
+                severity = Severity.WARNING
+                msg = (
+                    f"Atencao: pessoa #{state.track_id} "
+                    f"na zona de monitoramento '{zone.label}' (camera {camera_id})."
+                )
+
             self._emit(SafetyEvent(
-                kind=EventKind.INTRUSION_START,
-                severity=Severity.CRITICAL,
+                kind=kind, severity=severity,
                 camera_id=camera_id,
                 track_id=state.track_id,
                 zone_id=zone.zone_id,
-                message=(
-                    f"Intrusao detectada: pessoa #{state.track_id} "
-                    f"na zona '{zone.label}' (camera {camera_id})."
-                ),
+                message=msg,
                 frame=frame,
             ))
 
@@ -178,16 +190,26 @@ class RulesEngine:
         if state.outside_count >= self._cfg.hysteresis_frames:
             state.active = False
             state.outside_count = 0
+
+            if zone.level == ZoneLevel.CRITICAL:
+                kind = EventKind.INTRUSION_END
+                msg  = (
+                    f"Perigo encerrado: pessoa #{state.track_id} "
+                    f"saiu da zona critica '{zone.label}' (camera {camera_id})."
+                )
+            else:
+                kind = EventKind.ATTENTION_END
+                msg  = (
+                    f"Atencao encerrada: pessoa #{state.track_id} "
+                    f"saiu da zona '{zone.label}' (camera {camera_id})."
+                )
+
             self._emit(SafetyEvent(
-                kind=EventKind.INTRUSION_END,
-                severity=Severity.INFO,
+                kind=kind, severity=Severity.INFO,
                 camera_id=camera_id,
                 track_id=state.track_id,
                 zone_id=zone.zone_id,
-                message=(
-                    f"Intrusao encerrada: pessoa #{state.track_id} "
-                    f"saiu da zona '{zone.label}' (camera {camera_id})."
-                ),
+                message=msg,
                 frame=frame,
             ))
 
@@ -235,8 +257,9 @@ class RulesEngine:
         zones = []
         for z in cfgs:
             points = tuple((p.x, p.y) for p in z.points)
+            level  = ZoneLevel.ATTENTION if z.level == "attention" else ZoneLevel.CRITICAL
             zones.append(Zone(
                 zone_id=z.zone_id, camera_id=z.camera_id,
-                points=points, label=z.label,
+                points=points, label=z.label, level=level,
             ))
         return zones

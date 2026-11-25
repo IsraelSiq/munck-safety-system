@@ -1,0 +1,88 @@
+{
+  "_comment": [
+    "Configuração de demonstração: 1 câmera, 2 zonas concêntricas.",
+    "",
+    "ZONA N1 — ATENÇÃO (level: attention):",
+    "  Cobre a área geral de operação da lança (perímetro externo).",
+    "  Evento: ATTENTION_START / ATTENTION_END",
+    "  Resposta: beep suave (600Hz 150ms) + registro em log",
+    "  Cor sugerida no dashboard: amarelo",
+    "",
+    "ZONA N2 — PERIGO IMINENTE (level: critical):",
+    "  Área próxima ao caminhão — risco imediato de acidente.",
+    "  Evento: INTRUSION_START / INTRUSION_END",
+    "  Resposta: alarme sonoro pleno (1000Hz x3) + snapshot + registro",
+    "  Cor sugerida no dashboard: vermelho",
+    "",
+    "FUTURO: zona_perigo pode ter raio dinâmico via ângulo da lança (Opção 1).",
+    "Por ora os polígonos são definidos manualmente na calibração."
+  ],
+  "cameras": [
+    {
+      "camera_id": "cam_0",
+      "source": "0",
+      "width": 1280,
+      "height": 720,
+      "fps": 15
+    }
+  ],
+  "zones": [
+    {
+      "zone_id": "zona_atencao",
+      "camera_id": "cam_0",
+      "label": "Área de Operação (Atenção)",
+      "level": "attention",
+      "_comment": "Polígono maior — cobre o raio total da lança. Calibrar com calibrate_zone.py",
+      "points": [
+        {"x": 0.05, "y": 0.30},
+        {"x": 0.95, "y": 0.30},
+        {"x": 0.95, "y": 0.98},
+        {"x": 0.05, "y": 0.98}
+      ]
+    },
+    {
+      "zone_id": "zona_perigo",
+      "camera_id": "cam_0",
+      "label": "Zona de Perigo Iminente",
+      "level": "critical",
+      "_comment": "Polígono menor — próximo ao caminhão. Calibrar com calibrate_zone.py",
+      "points": [
+        {"x": 0.30, "y": 0.50},
+        {"x": 0.70, "y": 0.50},
+        {"x": 0.70, "y": 0.98},
+        {"x": 0.30, "y": 0.98}
+      ]
+    }
+  ],
+  "detector": {
+    "model_path": "yolo11n.pt",
+    "confidence_threshold": 0.45,
+    "iou_threshold": 0.5,
+    "device": "cpu"
+  },
+  "rules": {
+    "confirmation_frames": 3,
+    "cooldown_s": 10.0,
+    "hysteresis_frames": 5
+  },
+  "alarm": {
+    "sound_file": null,
+    "volume": 1.0,
+    "artifacts_dir": "artifacts",
+    "save_snapshots": true,
+    "disk_min_free_mb": 500.0
+  },
+  "health": {
+    "heartbeat_interval_s": 10.0,
+    "camera_timeout_s": 5.0
+  },
+  "log_level": "INFO",
+  "dashboard": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080,
+    "retention_days": 30,
+    "db_path": "artifacts/events.db",
+    "page_size": 50
+  }
+}

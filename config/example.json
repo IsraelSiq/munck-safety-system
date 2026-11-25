@@ -34,6 +34,7 @@
       "zone_id": "zona_frente_esq",
       "camera_id": "cam_frente_esq",
       "label": "Zona Frente Esq",
+      "level": "attention",
       "points": [
         {
           "x": 0.1,
@@ -57,6 +58,7 @@
       "zone_id": "zona_frente_dir",
       "camera_id": "cam_frente_dir",
       "label": "Zona Frente Dir",
+      "level": "attention",
       "points": [
         {
           "x": 0.1,
@@ -80,6 +82,7 @@
       "zone_id": "zona_tras_esq",
       "camera_id": "cam_tras_esq",
       "label": "Zona Tras Esq",
+      "level": "attention",
       "points": [
         {
           "x": 0.1,
@@ -103,6 +106,7 @@
       "zone_id": "zona_tras_dir",
       "camera_id": "cam_tras_dir",
       "label": "Zona Tras Dir",
+      "level": "attention",
       "points": [
         {
           "x": 0.1,

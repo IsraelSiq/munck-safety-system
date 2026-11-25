@@ -22,9 +22,23 @@ class Severity(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+class ZoneLevel(str, Enum):
+    """Nível de risco de uma zona.
+
+    ATTENTION  — pessoa na área geral de operação (raio total da lança).
+                 Gera alerta leve + registro. Não para a operação.
+    CRITICAL   — pessoa na área de perigo iminente (próximo ao caminhão).
+                 Gera alarme sonoro pleno + registro crítico.
+    """
+    ATTENTION = "ATTENTION"
+    CRITICAL  = "CRITICAL"
+
+
 class EventKind(str, Enum):
     INTRUSION_START   = "INTRUSION_START"
     INTRUSION_END     = "INTRUSION_END"
+    ATTENTION_START   = "ATTENTION_START"   # Nível 1 — entrada na zona de atenção
+    ATTENTION_END     = "ATTENTION_END"     # Nível 1 — saída da zona de atenção
     CAMERA_OFFLINE    = "CAMERA_OFFLINE"
     STREAM_LOST       = "STREAM_LOST"
     STORAGE_FULL      = "STORAGE_FULL"
@@ -93,6 +107,7 @@ class Zone:
     camera_id: str
     points: tuple[tuple[float, float], ...]
     label: str = "zona"
+    level: "ZoneLevel" = ZoneLevel.CRITICAL  # padrão conservador
 
     def __post_init__(self) -> None:
         if len(self.points) < 3:
