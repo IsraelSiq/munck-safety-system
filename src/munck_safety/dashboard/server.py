@@ -21,9 +21,12 @@ from __future__ import annotations
 import json
 import mimetypes
 import queue
+import select
+import socket
 import threading
 import time
 import urllib.parse
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -225,28 +228,46 @@ updateStats(); // chama imediatamente — descobre câmeras e stats iniciais
 # Estado compartilhado de frames (thread-safe)
 # ---------------------------------------------------------------------------
 
+MJPEG_IDLE_TIMEOUT = 1.0
+MJPEG_PART_HEADERS = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+
+
 class FrameStore:
     """Armazena o último frame JPEG de cada câmera para MJPEG streaming."""
 
     def __init__(self):
-        self._lock = threading.Lock()
-        self._frames: dict[str, bytes] = {}
+        self._changed = threading.Condition()
+        self._frames: dict[str, tuple[int, bytes]] = {}
+        self._closed = False
 
     def put(self, camera_id: str, jpeg_bytes: bytes) -> None:
-        with self._lock:
-            self._frames[camera_id] = jpeg_bytes
+        with self._changed:
+            version = self._frames.get(camera_id, (0, b""))[0] + 1
+            self._frames[camera_id] = (version, jpeg_bytes)
+            self._changed.notify_all()
 
-    def get(self, camera_id: str) -> bytes | None:
-        with self._lock:
-            return self._frames.get(camera_id)
+    def wait_for_frame(self, camera_id: str, version: int) -> tuple[int, bytes] | None:
+        def ready() -> bool:
+            return self._closed or self._frames.get(camera_id, (0, b""))[0] > version
+
+        with self._changed:
+            if self._changed.wait_for(ready, timeout=MJPEG_IDLE_TIMEOUT) and not self._closed:
+                return self._frames[camera_id]
+            return None
+
+    @property
+    def closed(self) -> bool:
+        with self._changed:
+            return self._closed
+
+    def close(self) -> None:
+        with self._changed:
+            self._closed = True
+            self._changed.notify_all()
 
     def cameras(self) -> list[str]:
-        with self._lock:
+        with self._changed:
             return list(self._frames.keys())
-
-
-# Singleton global — o app.py importa e usa diretamente
-frame_store = FrameStore()
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +330,7 @@ MAX_PAGE_SIZE = 500
 
 class _Handler(BaseHTTPRequestHandler):
     store: EventStore
+    frames: FrameStore
     cfg: DashboardConfig
     artifacts_dir: Path
 
@@ -326,7 +348,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/summary":
                 data = self.store.summary()
                 # Adiciona lista de cameras conhecidas
-                data["cameras"] = frame_store.cameras()
+                data["cameras"] = self.frames.cameras()
                 self._send_json(data)
             elif path == "/api/events":
                 result = self.store.query(
@@ -367,25 +389,29 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
     def _stream_mjpeg(self, camera_id: str) -> None:
-        """Gera stream MJPEG a partir do frame_store."""
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.end_headers()
-        try:
-            while True:
-                jpeg = frame_store.get(camera_id)
-                if jpeg is not None:
-                    self.wfile.write(
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n" +
-                        jpeg + b"\r\n"
-                    )
-                    self.wfile.flush()
-                time.sleep(0.05)  # ~20fps máx
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        """Envia apenas novas versões do frame mais recente."""
+        self.close_connection = True
+        with suppress(OSError):
+            self.connection.settimeout(MJPEG_IDLE_TIMEOUT)
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            version = 0
+            while not self.frames.closed:
+                frame = self.frames.wait_for_frame(camera_id, version)
+                if frame is None:
+                    readable, _, _ = select.select([self.connection], [], [], 0)
+                    if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                        break
+                    continue
+                if version == 0:
+                    self.wfile.write(MJPEG_PART_HEADERS)
+                version, jpeg = frame
+                # O Chromium exibe o frame ao receber os cabeçalhos da próxima parte.
+                self.wfile.write(jpeg + b"\r\n" + MJPEG_PART_HEADERS)
 
     def _stream_sse(self) -> None:
         """Envia eventos em tempo real via Server-Sent Events."""
@@ -485,6 +511,7 @@ class DashboardServer:
         artifacts_dir: str = "artifacts",
     ) -> None:
         self._store = store
+        self._frames = FrameStore()
         self._cfg = cfg
         self._artifacts = Path(artifacts_dir)
         self._server: Optional[ThreadingHTTPServer] = None
@@ -492,12 +519,15 @@ class DashboardServer:
         self._ping_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        handler = _Handler
-        handler.store = self._store
-        handler.cfg = self._cfg
-        handler.artifacts_dir = self._artifacts
+        class Handler(_Handler):
+            pass
 
-        self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), handler)
+        Handler.store = self._store
+        Handler.frames = self._frames
+        Handler.cfg = self._cfg
+        Handler.artifacts_dir = self._artifacts
+
+        self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(
             target=self._server.serve_forever,
@@ -528,13 +558,15 @@ class DashboardServer:
 
     def push_frame(self, camera_id: str, jpeg_bytes: bytes) -> None:
         """Atualiza o frame JPEG de uma câmera para MJPEG streaming."""
-        frame_store.put(camera_id, jpeg_bytes)
+        self._frames.put(camera_id, jpeg_bytes)
 
     def stop(self) -> None:
         if self._server:
+            self._frames.close()
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+            self._frames = FrameStore()
         if self._thread:
             self._thread.join(timeout=5.0)
             self._thread = None
