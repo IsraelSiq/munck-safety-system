@@ -14,6 +14,8 @@ import argparse
 import signal
 import sys
 import time
+from contextlib import suppress
+from datetime import datetime, timezone
 from pathlib import Path
 
 from munck_safety.alarm import AlarmManager
@@ -96,15 +98,12 @@ def main(argv=None) -> int:
     # --- Alarme (agora com store) ---
     alarm = AlarmManager(cfg.alarm, store=store)
 
-    # Wrapa handle do alarme para também emitir evento SSE ao dashboard
-    _original_handle = alarm.handle
-
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
-        _original_handle(event)
+        event_id = alarm.handle(event)
         if dashboard is not None:
-            try:
-                from datetime import datetime, timezone
+            with suppress(Exception):
                 dashboard.push_event({
+                    "id": event_id,
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                     "kind": event.kind.value,
                     "severity": event.severity.value,
@@ -113,14 +112,11 @@ def main(argv=None) -> int:
                     "zone_id": event.zone_id,
                     "message": event.message,
                 })
-            except Exception:
-                pass
 
-    alarm.handle = _alarm_handle_with_sse
-    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=alarm.handle)
+    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
 
     # --- Motor de regras de intrusão ---
-    engine = RulesEngine(cfg.rules, cfg.zones, on_event=alarm.handle)
+    engine = RulesEngine(cfg.rules, cfg.zones, on_event=_alarm_handle_with_sse)
     engine.operation_active = args.operation_active
 
     # --- Detector de pessoas ---
@@ -131,7 +127,7 @@ def main(argv=None) -> int:
         device=cfg.detector.device,
     )
     if not detector.available:
-        alarm.handle(SafetyEvent(
+        _alarm_handle_with_sse(SafetyEvent(
             kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
             camera_id=None, track_id=None, zone_id=None,
             message="Modelo de pessoas nao carregado na inicializacao.",
@@ -145,7 +141,7 @@ def main(argv=None) -> int:
     ) if cfg.ppe_detector.enabled else None
 
     # --- Monitor de EPI ---
-    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=alarm.handle)
+    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
 
     # --- Câmeras ---
     camera_healths: dict[str, CameraHealth] = {}
@@ -153,7 +149,7 @@ def main(argv=None) -> int:
     def on_health(h: CameraHealth) -> None:
         camera_healths[h.camera_id] = h
         if not h.online:
-            alarm.handle(SafetyEvent(
+            _alarm_handle_with_sse(SafetyEvent(
                 kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
                 camera_id=h.camera_id, track_id=None, zone_id=None,
                 message=f"Stream da camera {h.camera_id} perdido.",
@@ -169,7 +165,7 @@ def main(argv=None) -> int:
     for cap in captures:
         cap.start()
 
-    alarm.handle(SafetyEvent(
+    _alarm_handle_with_sse(SafetyEvent(
         kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
         camera_id=None, track_id=None, zone_id=None,
         message="Sistema inicializado e monitorando.",
