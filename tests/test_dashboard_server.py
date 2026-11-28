@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -131,6 +132,37 @@ class TestMjpeg:
             for response in (first, second):
                 with pytest.raises(TimeoutError):
                     response.read(1)
+
+    def test_slow_reader_stays_connected(self, running_server, monkeypatch):
+        server, cfg, _ = running_server
+        setup = _Handler.setup
+        stream = _Handler._stream_mjpeg
+        exited = threading.Event()
+
+        def setup_with_small_send_buffer(handler):
+            setup(handler)
+            handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+
+        def tracked_stream(handler, camera_id):
+            try:
+                stream(handler, camera_id)
+            finally:
+                exited.set()
+
+        monkeypatch.setattr(_Handler, "setup", setup_with_small_send_buffer)
+        monkeypatch.setattr(_Handler, "_stream_mjpeg", tracked_stream)
+        jpeg = b"x" * (2 * 1024 * 1024)
+        with _get(cfg, "/camera/slow/stream", timeout=5) as response:
+            server.push_frame("slow", jpeg)
+            _read_mjpeg_headers(response)
+            time.sleep(1.25)
+            _read_mjpeg_frame(response, jpeg)
+            server.push_frame("slow", b"next")
+            _read_mjpeg_frame(response, b"next")
+            server.push_frame("slow", jpeg)
+            assert response.read(1) == b"x"
+            server.stop()
+            assert exited.wait(0.5)
 
     @pytest.mark.parametrize("jpeg", [b"last", None])
     def test_idle_disconnect_exits_handler(self, running_server, monkeypatch, jpeg):

@@ -26,7 +26,8 @@ import socket
 import threading
 import time
 import urllib.parse
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -238,6 +239,7 @@ class FrameStore:
     def __init__(self):
         self._changed = threading.Condition()
         self._frames: dict[str, tuple[int, bytes]] = {}
+        self._viewers: set[socket.socket] = set()
         self._closed = False
 
     def put(self, camera_id: str, jpeg_bytes: bytes) -> None:
@@ -260,10 +262,26 @@ class FrameStore:
         with self._changed:
             return self._closed
 
+    @contextmanager
+    def viewer(self, connection: socket.socket) -> Iterator[None]:
+        with self._changed:
+            if self._closed:
+                raise OSError("MJPEG stream closed")
+            self._viewers.add(connection)
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._viewers.discard(connection)
+
     def close(self) -> None:
         with self._changed:
             self._closed = True
             self._changed.notify_all()
+            viewers = tuple(self._viewers)
+        for connection in viewers:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
 
     def cameras(self) -> list[str]:
         with self._changed:
@@ -391,8 +409,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _stream_mjpeg(self, camera_id: str) -> None:
         """Envia apenas novas versões do frame mais recente."""
         self.close_connection = True
-        with suppress(OSError):
-            self.connection.settimeout(MJPEG_IDLE_TIMEOUT)
+        with suppress(OSError), self.frames.viewer(self.connection):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-cache")
