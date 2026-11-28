@@ -9,6 +9,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from os.path import isfile
 from typing import Callable, Optional
 
 import cv2
@@ -78,7 +79,8 @@ class CameraCapture:
                 self._wait_reconnect()
                 continue
             self._mark_online()
-            eof = self._capture_loop(cap)
+            finite_file = isinstance(source, str) and isfile(source)
+            eof = self._capture_loop(cap, finite_file=finite_file)
             cap.release()
             if eof:
                 # Arquivo de video finito chegou ao fim: nao e perda de stream.
@@ -90,7 +92,7 @@ class CameraCapture:
                 self._mark_offline()
                 self._wait_reconnect()
 
-    def _capture_loop(self, cap: cv2.VideoCapture) -> bool:
+    def _capture_loop(self, cap: cv2.VideoCapture, *, finite_file: bool) -> bool:
         """Le frames ate falhar/parar. Retorna True se foi fim de arquivo."""
         failures = 0
         while not self._stop_event.is_set():
@@ -109,6 +111,14 @@ class CameraCapture:
             self._health.last_frame_ts = time.monotonic()
             f = Frame(camera_id=self.cfg.camera_id, image=frame,
                       timestamp=self._health.last_frame_ts)
+            if finite_file:
+                while not self._stop_event.is_set():
+                    try:
+                        self._queue.put(f, timeout=0.1)
+                    except queue.Full:
+                        continue
+                    break
+                continue
             if self._queue.full():
                 try:
                     self._queue.get_nowait()
