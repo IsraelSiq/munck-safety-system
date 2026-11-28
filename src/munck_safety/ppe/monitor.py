@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from munck_safety.config import PPEZoneConfig
 from munck_safety.logging_cfg import get_logger
@@ -40,8 +40,6 @@ class _PPETrackState:
     zone_id: str
     # Quando a ausência de EPI foi vista pela primeira vez (monotonic)
     first_missing_ts: float | None = None
-    # EPIs ausentes confirmados no último ciclo
-    current_missing: frozenset[PPEItem] = field(default_factory=frozenset)
     # Violação ativa (evento já emitido)
     violation_active: bool = False
     # Timestamp do último evento emitido
@@ -134,7 +132,6 @@ class PPEMonitor:
             if not missing:
                 # Em conformidade — encerra violação ativa se havia
                 state.first_missing_ts = None
-                state.current_missing = frozenset()
                 if state.violation_active:
                     state.violation_active = False
                     self._emit(SafetyEvent(
@@ -150,7 +147,6 @@ class PPEMonitor:
                         frame=frame,
                     ))
             else:
-                state.current_missing = missing
                 if state.first_missing_ts is None:
                     state.first_missing_ts = ts
                     log.debug("ppe_missing_started",

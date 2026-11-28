@@ -178,19 +178,3 @@ class PPEDetection:
 
     def missing(self, required: frozenset[PPEItem]) -> frozenset[PPEItem]:
         return required - self.detected
-
-
-@dataclass(slots=True)
-class PPEViolation:
-    """
-    Violação de EPI confirmada após janela temporal.
-
-    Não dispara sirene — gera evidência e registro auditável.
-    """
-    track_id: int
-    camera_id: str
-    zone_id: str
-    missing_items: frozenset[PPEItem]
-    first_seen_ts: float
-    confirmed_ts: float
-    frame: object | None = field(default=None, repr=False)
