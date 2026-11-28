@@ -5,10 +5,15 @@ import socket
 import urllib.error
 import urllib.request
 
+import cv2
+import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
-from munck_safety.config import DashboardConfig
+from munck_safety.alarm import AlarmManager
+from munck_safety.config import AlarmConfig, DashboardConfig
 from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.models import EventKind, SafetyEvent, Severity
 
 
 def _free_port() -> int:
@@ -39,7 +44,55 @@ def _get(cfg: DashboardConfig, path: str):
     return urllib.request.urlopen(url, timeout=5)
 
 
+@pytest.fixture
+def snapshot_event(tmp_path, running_server, monkeypatch):
+    _, cfg, store = running_server
+    artifacts = tmp_path / "artifacts"
+    monkeypatch.setattr(AlarmManager, "_init_sound", lambda self: "beep")
+    monkeypatch.setattr(AlarmManager, "_play_alarm", lambda self: None)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    event = SafetyEvent(
+        kind=EventKind.INTRUSION_START,
+        severity=Severity.CRITICAL,
+        camera_id="cam_a",
+        track_id=1,
+        zone_id="z1",
+        message="Intrusão",
+        frame=np.zeros((4, 4, 3), dtype=np.uint8),
+    )
+    return alarm, event, cfg, store, artifacts
+
+
 class TestSnapshotServing:
+    def test_gravacao_falha_preserva_evento_sem_snapshot(self, snapshot_event, monkeypatch):
+        alarm, event, _, store, _ = snapshot_event
+        monkeypatch.setattr(cv2, "imwrite", lambda path, frame: False)
+
+        with capture_logs() as logs:
+            alarm.handle(event)
+
+        item, = store.query()["items"]
+        assert item["kind"] == event.kind.value
+        assert item["snapshot"] is None
+        assert ("snapshot_error", "warning") in {
+            (log["event"], log["log_level"]) for log in logs
+        }
+        assert all(log["event"] != "snapshot_saved" for log in logs)
+
+    def test_gravacao_bem_sucedida_serve_snapshot_do_evento(self, snapshot_event):
+        alarm, event, cfg, store, artifacts = snapshot_event
+        alarm.handle(event)
+
+        item, = store.query()["items"]
+        name = item["snapshot"]
+        assert name
+        snapshot = artifacts / name
+        assert snapshot.is_file()
+        with _get(cfg, f"/snapshots/{name}") as resp:
+            assert resp.status == 200
+            assert resp.headers.get_content_type() == "image/jpeg"
+            assert resp.read() == snapshot.read_bytes()
+
     def test_serve_snapshot_valido(self, running_server):
         _, cfg, _ = running_server
         resp = _get(cfg, "/snapshots/snap.jpg")
