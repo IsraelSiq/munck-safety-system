@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 import munck_safety.app as app
 from munck_safety.app import _EVENT_DB_FILENAME, _configure_evidence_dir, _parse_args
-from munck_safety.config import Config
+from munck_safety.config import CameraConfig, Config
 
 
 @pytest.fixture
@@ -101,3 +103,76 @@ def test_main_wires_evidence_dir_to_components(
         "dashboard_artifacts": normalized_dir,
         "alarm_artifacts": normalized_dir,
     }
+
+
+@pytest.mark.parametrize(
+    ("ready_cameras", "expected_order"),
+    [
+        pytest.param(("cam_3",), ["cam_3", "cam_3"], id="healthy-after-three-stalled"),
+        pytest.param((), [], id="all-idle"),
+        pytest.param(("cam_0", "cam_3"), ["cam_0", "cam_3"] * 2, id="fairness"),
+    ],
+)
+def test_main_camera_scheduling(
+    monkeypatch: pytest.MonkeyPatch,
+    ready_cameras: tuple[str, ...],
+    expected_order: list[str],
+) -> None:
+    camera_ids = [f"cam_{i}" for i in range(4)]
+    cfg = Config(
+        cameras=[CameraConfig(camera_id=camera_id, source="0") for camera_id in camera_ids],
+        zones=[],
+    )
+    cfg.dashboard.enabled = False
+    polls = []
+    detected = []
+    waits = []
+    shutdown = None
+
+    def register_signal(sig, handler) -> None:
+        nonlocal shutdown
+        if sig == app.signal.SIGINT:
+            shutdown = handler
+
+    def get_frame(camera_id: str, timeout: float):
+        polls.append((camera_id, timeout))
+        if len(polls) == 2 * len(camera_ids):
+            shutdown(app.signal.SIGINT, None)
+        if camera_id in ready_cameras:
+            return SimpleNamespace(camera_id=camera_id, timestamp=0.0, image=object())
+        return None
+
+    def make_capture(cam_cfg, **kwargs) -> Mock:
+        capture = Mock()
+        capture.get_frame.side_effect = lambda timeout: get_frame(cam_cfg.camera_id, timeout)
+        return capture
+
+    def detect(image, camera_id: str) -> list:
+        detected.append(camera_id)
+        return []
+
+    def sleep(seconds: float) -> None:
+        waits.append((len(polls), seconds))
+
+    monkeypatch.setattr(app.Config, "from_file", lambda _: cfg)
+    monkeypatch.setattr(app, "configure_logging", Mock())
+    monkeypatch.setattr(app, "EventStore", Mock())
+    monkeypatch.setattr(app, "AlarmManager", Mock())
+    monkeypatch.setattr(app, "HealthMonitor", Mock())
+    monkeypatch.setattr(app, "RulesEngine", Mock())
+    monkeypatch.setattr(app, "PersonDetector", Mock(return_value=SimpleNamespace(
+        available=True, detect=detect,
+    )))
+    monkeypatch.setattr(app, "PPEMonitor", Mock())
+    monkeypatch.setattr(app, "CameraCapture", make_capture)
+    monkeypatch.setattr(app.signal, "signal", register_signal)
+    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+
+    assert app.main([]) == 0
+    assert polls == [(camera_id, 0) for camera_id in camera_ids] * 2
+    assert detected == expected_order
+    if ready_cameras:
+        assert not waits
+    else:
+        assert [poll_count for poll_count, _ in waits] == [4, 8]
+        assert all(0 < seconds <= 0.1 for _, seconds in waits)

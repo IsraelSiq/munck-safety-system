@@ -31,6 +31,7 @@ log = get_logger(__name__)
 
 _EVENT_DB_FILENAME = "events.db"
 _EMPTY_EVIDENCE_DIR_ERROR = "--evidence-dir não pode ser vazio."
+_IDLE_POLL_INTERVAL_S = 0.01
 
 
 def _normalize_evidence_dir(value: str) -> str:
@@ -196,10 +197,12 @@ def main(argv=None) -> int:
 
     try:
         while _running:
+            processed_frame = False
             for cap in captures:
-                frame = cap.get_frame(timeout=0.1)
+                frame = cap.get_frame(timeout=0)
                 if frame is None:
                     continue
+                processed_frame = True
 
                 h = camera_healths[frame.camera_id]
                 h.last_frame_ts = frame.timestamp
@@ -247,6 +250,9 @@ def main(argv=None) -> int:
             if now - last_purge_ts >= PURGE_INTERVAL_S:
                 last_purge_ts = now
                 store.purge_old()
+
+            if not processed_frame:
+                time.sleep(_IDLE_POLL_INTERVAL_S)
 
     finally:
         log.info("shutting_down")
