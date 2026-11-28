@@ -15,6 +15,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from threading import Event
 
 from munck_safety.alarm import AlarmManager
 from munck_safety.camera import CameraCapture
@@ -31,7 +32,7 @@ log = get_logger(__name__)
 
 _EVENT_DB_FILENAME = "events.db"
 _EMPTY_EVIDENCE_DIR_ERROR = "--evidence-dir não pode ser vazio."
-_IDLE_POLL_INTERVAL_S = 0.01
+_IDLE_WAIT_TIMEOUT_S = 0.25
 
 
 def _normalize_evidence_dir(value: str) -> str:
@@ -149,6 +150,7 @@ def main(argv=None) -> int:
     ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=alarm.handle)
 
     # --- Câmeras ---
+    frame_ready = Event()
     camera_healths: dict[str, CameraHealth] = {}
 
     def on_health(h: CameraHealth) -> None:
@@ -164,7 +166,7 @@ def main(argv=None) -> int:
     for cam_cfg in cfg.cameras:
         h = CameraHealth(camera_id=cam_cfg.camera_id, online=False, last_frame_ts=0.0)
         camera_healths[cam_cfg.camera_id] = h
-        cap = CameraCapture(cam_cfg, on_health_change=on_health)
+        cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
         captures.append(cap)
 
     for cap in captures:
@@ -197,6 +199,7 @@ def main(argv=None) -> int:
 
     try:
         while _running:
+            frame_ready.clear()
             processed_frame = False
             for cap in captures:
                 frame = cap.get_frame(timeout=0)
@@ -252,7 +255,7 @@ def main(argv=None) -> int:
                 store.purge_old()
 
             if not processed_frame:
-                time.sleep(_IDLE_POLL_INTERVAL_S)
+                frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
 
     finally:
         log.info("shutting_down")

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import time
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 import munck_safety.app as app
@@ -153,8 +154,11 @@ def test_main_camera_scheduling(
         detected.append(camera_id)
         return []
 
-    def sleep(seconds: float) -> None:
-        waits.append((len(polls), seconds))
+    event = Event()
+
+    def wait(timeout: float) -> bool:
+        waits.append((len(polls), timeout))
+        return False
 
     monkeypatch.setattr(app.Config, "from_file", lambda _: cfg)
     monkeypatch.setattr(app, "configure_logging", Mock())
@@ -168,7 +172,8 @@ def test_main_camera_scheduling(
     monkeypatch.setattr(app, "PPEMonitor", Mock())
     monkeypatch.setattr(app, "CameraCapture", make_capture)
     monkeypatch.setattr(app.signal, "signal", register_signal)
-    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+    monkeypatch.setattr(app, "Event", lambda: event)
+    monkeypatch.setattr(event, "wait", wait)
 
     assert app.main([]) == 0
     assert polls == [(camera_id, 0) for camera_id in camera_ids] * 2
@@ -177,7 +182,84 @@ def test_main_camera_scheduling(
         assert not waits
     else:
         assert [poll_count for poll_count, _ in waits] == [4, 8]
-        assert all(0 < seconds <= 0.1 for _, seconds in waits)
+        assert all(0 < seconds <= 0.25 for _, seconds in waits)
+
+
+@pytest.mark.parametrize("publication", ["during-wait", "during-pass"])
+def test_main_wakes_on_new_frame(monkeypatch: pytest.MonkeyPatch, publication: str) -> None:
+    cfg = Config(
+        cameras=[CameraConfig(camera_id=f"cam_{i}", source="0") for i in range(2)],
+        zones=[],
+    )
+    cfg.dashboard.enabled = False
+    event = Event()
+    wait_for_frame = event.wait
+    captures = {}
+    get_frame = CameraCapture.get_frame
+    polls = []
+    shutdown = None
+    image = np.zeros((1, 1, 3), dtype=np.uint8)
+
+    def register_signal(sig, handler) -> None:
+        nonlocal shutdown
+        if sig == app.signal.SIGINT:
+            shutdown = handler
+
+    def make_capture(cam_cfg, **kwargs) -> CameraCapture:
+        capture = CameraCapture(cam_cfg, **kwargs)
+        captures[cam_cfg.camera_id] = capture
+        return capture
+
+    def publish() -> None:
+        source = Mock()
+        source.read.side_effect = [(True, image), (False, None)]
+        source.get.return_value = 1
+        captures["cam_0"]._capture_loop(source)
+
+    def poll(capture: CameraCapture, timeout: float):
+        polls.append(capture.cfg.camera_id)
+        assert len(polls) <= 4
+        if publication == "during-pass" and len(polls) == 2:
+            publish()
+        return get_frame(capture, timeout)
+
+    def wait(timeout: float) -> bool:
+        if publication == "during-pass":
+            assert event.is_set()
+            assert wait_for_frame(timeout)
+        else:
+            producer = Thread(target=publish)
+            producer.start()
+            try:
+                assert wait_for_frame(timeout)
+            finally:
+                producer.join()
+        return True
+
+    def detect(image, camera_id: str) -> list:
+        shutdown(app.signal.SIGINT, None)
+        return []
+
+    detector = Mock(available=True, detect=Mock(side_effect=detect))
+    monkeypatch.setattr(app.Config, "from_file", lambda _: cfg)
+    monkeypatch.setattr(app, "configure_logging", Mock())
+    monkeypatch.setattr(app, "EventStore", Mock())
+    monkeypatch.setattr(app, "AlarmManager", Mock())
+    monkeypatch.setattr(app, "HealthMonitor", Mock())
+    monkeypatch.setattr(app, "RulesEngine", Mock())
+    monkeypatch.setattr(app, "PersonDetector", Mock(return_value=detector))
+    monkeypatch.setattr(app, "PPEMonitor", Mock())
+    monkeypatch.setattr(app, "CameraCapture", make_capture)
+    monkeypatch.setattr(CameraCapture, "start", Mock())
+    monkeypatch.setattr(CameraCapture, "stop", Mock())
+    monkeypatch.setattr(CameraCapture, "get_frame", poll)
+    monkeypatch.setattr(app.signal, "signal", register_signal)
+    monkeypatch.setattr(app, "Event", lambda: event)
+    monkeypatch.setattr(event, "wait", Mock(side_effect=wait))
+
+    assert app.main([]) == 0
+    event.wait.assert_called_once()
+    detector.detect.assert_called_once_with(image, "cam_0")
 
 
 def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
@@ -195,11 +277,12 @@ def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
         if sig == app.signal.SIGINT:
             shutdown = handler
 
-    def sleep(seconds: float) -> None:
+    def wait(timeout: float) -> bool:
         nonlocal now
         if now == first_heartbeat:
             shutdown(app.signal.SIGINT, None)
         now = first_heartbeat
+        return False
 
     def handle(event: SafetyEvent) -> None:
         if event.kind == EventKind.CAMERA_OFFLINE:
@@ -215,7 +298,8 @@ def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
     monkeypatch.setattr(CameraCapture, "start", CameraCapture._mark_online)
     monkeypatch.setattr(CameraCapture, "stop", Mock())
     monkeypatch.setattr(app.signal, "signal", register_signal)
-    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(app, "Event", Mock(return_value=Mock(wait=wait)))
 
     assert app.main([]) == 0
     assert offline_at == [first_heartbeat]

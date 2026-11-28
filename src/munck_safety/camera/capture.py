@@ -38,9 +38,12 @@ class CameraCapture:
         cfg: CameraConfig,
         on_health_change: Optional[HealthCallback] = None,
         max_queue: int = 4,
+        *,
+        frame_ready: threading.Event | None = None,
     ) -> None:
         self.cfg = cfg
         self._on_health = on_health_change
+        self._frame_ready = frame_ready
         self._queue: queue.Queue[Frame] = queue.Queue(maxsize=max_queue)
         self._stop_event = threading.Event()
         self._thread = threading.Thread(
@@ -115,6 +118,8 @@ class CameraCapture:
                 except queue.Empty:
                     pass
             self._queue.put_nowait(f)
+            if self._frame_ready is not None:
+                self._frame_ready.set()
         return False
 
     @staticmethod
