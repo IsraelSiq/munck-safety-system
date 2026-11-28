@@ -186,8 +186,10 @@ if __name__ == '__main__':
     if sources:
         threading.Thread(target=video_player, args=(sources,), daemon=True).start()
     
-    print("🚀 http://localhost:5000")
+    # Sem autenticação: só escuta na rede se MUNCK_WEB_HOST for definido (ex.: 0.0.0.0).
+    host = os.environ.get('MUNCK_WEB_HOST', '127.0.0.1')
+    print(f"🚀 http://{host}:5000")
     socketio.run(
-        app, host='0.0.0.0', port=5000, debug=False, use_reloader=False,
+        app, host=host, port=5000, debug=False, use_reloader=False,
         allow_unsafe_werkzeug=True,
     )
