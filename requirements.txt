@@ -10,5 +10,5 @@ psutil>=5.9
 pygame>=2.5
 
 # Demo web opcional (src/munck_safety/web_server.py)
-flask>=3.0
+flask>=3.1.3
 flask-socketio>=5.3
