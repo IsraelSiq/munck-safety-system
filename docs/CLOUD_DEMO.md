@@ -1,47 +1,41 @@
-﻿# 🌐 Cloud Dashboard Deployment
+# 🌐 Demo web local (Flask + Socket.IO)
 
-> Deploy automático de React dashboard em **Vercel**
+A demo é separada do [dashboard integrado](ARCHITECTURE.md#dashboard-integrado-http).
+O código em `src/munck_safety/web_server.py` serve `dashboard/index.html`,
+uma página HTML/JS que conecta o Socket.IO explicitamente a
+`http://localhost:5000`. O repositório não contém app React nem configuração
+de deploy Vercel; a página isolada não reproduz o backend da demo.
 
-## 🚀 Deploy em Vercel (1 minuto)
+## Executar localmente
 
-### Passos
+Na raiz do repositório:
 
-1. Ir para: https://vercel.com/new
-2. Conectar com GitHub
-3. Selecionar: munck-safety-system
-4. Clicar: Deploy
-5. **✅ URL gerada automaticamente!**
+```bash
+python -m pip install -e '.[web]'
+python scripts/generate_test_videos.py
+python -m munck_safety.web_server --simulate
+```
 
-## 🎥 Dashboard Features
+Abra [localhost:5000](http://localhost:5000) no próprio host. O servidor
+escuta em todas as interfaces e não tem autenticação; use apenas em ambiente
+isolado, sem publicar a porta. Para testar com webcam em vez de arquivos,
+use `--cameras 0` (aceita uma lista de índices, como `--cameras 0 1`).
+Sem essas opções, o servidor não abre fontes.
 
-### 📹 Câmeras em Looping
-- 4 vídeos MP4 (30s cada) em looping
-- Status online/offline com cores (verde/vermelho)
-- Resolução 1920x1080 @ 30fps
+## O que a demo mostra
 
-### 🚨 Alarmes Visuais
-- Fundo RED com animação pulsante
-- Exibe: Pessoa #ID em zona_XX
-- Auto-stop após 5 segundos
-
-### 📊 Estatísticas Executivas
-- Câmeras Online: X/4
-- Intrusões: X
-- Pessoas Rastreadas: X
-- Tempo Online: Xh Xm
-
-### 📝 Event Log (Real-time)
-- Últimas 100 eventos
-- Scroll automático
-- Filtrados por tipo (INTRUSION, HEARTBEAT, etc)
-
-### 🔗 API Status
-- Dashboard API status
-- Event Store status
-- YOLO11 Model info
-- ByteTrack Engine status
-
----
-
-**Live Demo:** https://munck-safety-demo.vercel.app  
-**GitHub:** https://github.com/IsraelSiq/munck-safety-system
+- Quatro slots fixos (`cam_0` a `cam_3`), alimentados por MJPEG em
+  `GET /camera/<camera_id>/stream`. Com `--simulate`, o player repete os
+  quatro MP4 gerados; **não** executa detecção nem regras.
+- O servidor lê e acompanha `artifacts/events.jsonl` na raiz do projeto,
+  aceita os nomes de campo atuais e legados e emite `new_event` por
+  Socket.IO. Não consulta SQLite nem acompanha automaticamente caminhos
+  alternativos como `--evidence-dir`. Sem esse arquivo, não há eventos
+  de detecção para exibir. O leitor pode reler eventos que já estavam no
+  arquivo ao iniciar, pois o acompanhamento começa do byte zero.
+- O alarme visual reage a `INTRUSION_START` ao vivo; fecha com
+  `INTRUSION_END` ou após 6 s. O histórico é reenviado ao conectar.
+- `GET /api/stats` e `request_stats` → `stats_update` retornam contagens
+  de câmeras com frame armazenado, intrusões lidas e tempo desde o início
+  do servidor; `total_people` é fixo em zero. Não são telemetria do
+  detector nem comprovação de saúde da câmera.

@@ -1,201 +1,115 @@
 # Validação — Munck Safety System
 
-## Estratégia geral
+O roteiro valida a sinalização em camadas. Não é uma certificação nem
+autoriza uso como proteção operacional.
 
-Validar o sistema em camadas antes de colocar hardware no campo:
+## Nível 1 — Testes automatizados
 
-```
-Nível 1  Testes unitários          → motor de regras isolado (sem câmera, sem modelo)
-Nível 2  Vídeo determinístico      → comportamento com entrada/saída conhecidas
-Nível 3  Webcam controlada         → integração end-to-end em ambiente real
-Nível 4  4 fontes virtuais         → comportamento multi-câmera sem Jetson
-Nível 5  RTSP local simulado       → protocolo de câmera IP real
-Nível 6  Hardware real             → Jetson + câmeras + Munck
-```
-
----
-
-## Nível 1 — Testes unitários (implementado)
+Na raiz do projeto, num ambiente virtual:
 
 ```bash
-pytest tests/ -v
-# 56 passed
+python -m pip install -e '.[dev]'
+python -m pytest tests/ -v --tb=short
 ```
 
-### Contratos testados
+A suíte roda sem câmera real ou inferência sobre vídeo. Ela cobre regras de
+zona (operação inativa não gera intrusão, mas não silencia a aplicação),
+ocupação, confirmação e histerese; saúde e heartbeat; EPI inconclusivo,
+janela e severidade; configuração e isolamento de evidências; SQLite,
+filtros/paginação e entrega de snapshots. Não mede acurácia nem latência
+em campo.
 
-| Teste | Requisito validado |
-|-------|--------------------|
-| `test_sem_operacao_ativa_nao_gera_intrusao` | Operação inativa → silêncio total |
-| `test_intrusao_confirmada_apos_n_frames` | Confirmação em exatamente N frames |
-| `test_pé_fora_da_zona_nao_gera_intrusao` | Ponto dos pés decide (não centroide) |
-| `test_intrusao_encerrada_apos_m_frames_fora` | Histerese antes de encerrar |
-| `test_segundo_evento_bloqueado_durante_cooldown` | Sem flooding por track |
-| `test_zona_de_outra_camera_ignorada` | Escopo de câmera respeitado |
-| `test_camera_sem_frame_torna_offline` | Falha explícita, nunca silenciosa |
-| `test_modelo_indisponivel_gera_evento_critico` | MODEL_UNAVAILABLE crítico |
-| `test_status_failed_sem_modelo` | Sistema em FAILED sem modelo |
-| `test_heartbeat_emitido_apos_intervalo` | Watchdog ativo |
-| `test_epi_ausente_apos_janela_gera_evento` | PPE: janela temporal respeitada |
-| `test_violacao_severidade_warning_nao_critical` | EPI: WARNING, sem sirene |
-| `test_modelo_indisponivel_nao_gera_violacao` | PPE fail-safe: inconclusivo ≠ violação |
+## Nível 2 — Arquivos de vídeo controlados
 
----
+Prepare arquivos autorizados de pessoas reais, com enquadramento fixo e
+intervalos suficientes dentro e fora da zona. Use o [roteiro da POC
+single-camera](POC-v0.1.md) para calibrar e separar as evidências. Os
+MP4 gerados por `scripts/generate_test_videos.py` têm desenhos sintéticos e
+não servem de dataset para o detector de pessoas.
 
-## Nível 2 — Vídeos determinísticos
-
-### Como criar
+| Cenário | Resultado de zona esperado |
+|---|---|
+| Pessoa fora / operação ativa | Sem início de alerta. |
+| Entra e permanece em zona crítica | `INTRUSION_START` por track confirmado e snapshot, se habilitado. |
+| Entra e sai de zona crítica | `INTRUSION_START` e depois `INTRUSION_END` após a histerese. |
+| Entra e sai de zona de atenção | `ATTENTION_START` e depois `ATTENTION_END`, sem snapshot. |
+| Duas pessoas na mesma zona | Dois inícios, se confirmados como tracks distintos. |
+| Pessoa na zona / operação inativa | Sem alerta de zona; atividade de saúde ainda pode ser registrada. |
+| Fim normal de MP4 | `video_finished` no log de execução; não equivale a uma queda de stream nem encerra o app. |
+| EPI exigido ausente | Com modelo habilitado e resultado conclusivo durante operação ativa, `PPE_NON_COMPLIANT` após a janela configurada (padrão 5 s). Nenhum resultado associado não conta como violação. |
+| EPI volta a atender os requisitos | `PPE_COMPLIANT` se já havia violação ativa. |
 
 ```bash
-# Gravar cena controlada com webcam
-python -c "
-import cv2
-cap = cv2.VideoCapture(0)
-out = cv2.VideoWriter('videos/cenario_01_entrada_saida.mp4',
-                      cv2.VideoWriter_fourcc(*'mp4v'), 15, (1280, 720))
-for i in range(300):  # 20s a 15fps
-    ret, frame = cap.read()
-    out.write(frame)
-cap.release(); out.release()
-"
+python -m munck_safety.app --config config/poc-single-camera.json \
+  --source videos/cenario_02_entrada_saida.mp4 --operation-active \
+  --evidence-dir artifacts/cenario-02
+python -m json.tool --json-lines artifacts/cenario-02/events.jsonl
 ```
 
-### Dataset de aceitação
-
-| Cenário | Arquivo | Eventos esperados |
-|---------|---------|-------------------|
-| Pessoa fora da zona | `cenario_00_fora.mp4` | Nenhum |
-| Entrada única | `cenario_01_entrada.mp4` | 1× INTRUSION_START |
-| Entrada e saída | `cenario_02_entrada_saida.mp4` | 1× START + 1× END |
-| Duas pessoas | `cenario_03_dois.mp4` | 2× START (track_ids diferentes) |
-| Operação inativa | `cenario_04_inativo.mp4` | Nenhum alarme crítico |
-| Perda de stream | `cenario_05_offline.mp4` | CAMERA_OFFLINE explícito |
-| EPI ausente | `cenario_06_sem_capacete.mp4` | PPE_NON_COMPLIANT após 5s |
-| EPI presente | `cenario_07_com_epi.mp4` | Nenhuma violação |
-
-### Como rodar
-
-```bash
-python -m munck_safety.app \
-    --source videos/cenario_01_entrada.mp4 \
-    --config config/example.json \
-    --operation-active
-
-# Verificar eventos gerados
-cat artifacts/events.jsonl | python3 -m json.tool
-```
-
----
+Para N1 e N2 na mesma rodada, use uma cópia calibrada de
+`config/1camera_two_zones.json` com o host em loopback. Para EPI, configure
+os pesos e os requisitos de zona conforme a [arquitetura](ARCHITECTURE.md#regras-por-zona-e-epi).
 
 ## Nível 3 — Webcam controlada
 
 ```bash
-python -m munck_safety.app \
-    --source 0 \
-    --config config/example.json \
-    --operation-active \
-    --show-preview
+python -m munck_safety.app --config config/poc-single-camera.json \
+  --source 0 --operation-active --evidence-dir artifacts/webcam
 ```
 
-**Checklist:**
-- [ ] Zona desenhada corretamente na tela
-- [ ] Pessoa fora → sem evento
-- [ ] Pessoa entra → INTRUSION_START após 3 frames (≈ 0,2 s a 15 FPS)
-- [ ] Pessoa sai → INTRUSION_END após 5 frames (≈ 0,33 s a 15 FPS)
-- [ ] Snapshot salvo em `artifacts/`
-- [ ] Dashboard acessível em http://localhost:8080
+- [ ] Conferir o polígono e o track no MJPEG em [127.0.0.1:8080](http://127.0.0.1:8080).
+- [ ] Fora da zona, não há intrusão; dentro, a POC confirma em 3 quadros processados.
+- [ ] Na saída, a POC usa 5 quadros processados sem o track na zona.
+- [ ] Conferir JSONL, SQLite e JPG da entrada crítica. O número de quadros não garante tempo em segundos.
+- [ ] Opcionalmente testar `--show-preview` com OpenCV com GUI e sessão gráfica.
 
----
+## Nível 4 — Quatro arquivos em paralelo
 
-## Nível 4 — 4 fontes virtuais em paralelo
+Siga o [exemplo do simulador](../README.md#-fontes-e-configurações), usando
+os quatro IDs de câmera de `config/example.json`. Por padrão, essa base
+tem zonas de atenção; use `level: "critical"` na zona que deve testar
+intrusão e snapshot. Meça FPS processado por fonte, latência até o alerta,
+CPU/RAM e independência do estado entre câmeras. Os arquivos não estão
+sincronizados por timestamp e quadros podem ser descartados.
+
+## Nível 5 — RTSP local e reconexão
+
+Com MediaMTX e ffmpeg instalados separadamente, sirva vídeo autorizado e
+mantenha a fonte ativa pelo tempo necessário:
 
 ```bash
-# Reproduzir 4 arquivos como câmeras virtuais simultâneas
-python -m munck_safety.app --config config/four_virtual.json --operation-active
-```
-
-### `config/four_virtual.json`
-
-```json
-{
-  "cameras": [
-    { "camera_id": "cam_frente_esq", "source": "videos/cenario_01.mp4" },
-    { "camera_id": "cam_frente_dir", "source": "videos/cenario_02.mp4" },
-    { "camera_id": "cam_tras_esq",   "source": "videos/cenario_00.mp4" },
-    { "camera_id": "cam_tras_dir",   "source": "videos/cenario_04.mp4" }
-  ]
-}
-```
-
-**Métricas a medir:**
-- FPS efetivo por câmera
-- Latência intrusão → alarme (câmera com evento)
-- CPU/RAM no host de desenvolvimento
-- Ausência de eventos duplicados entre câmeras
-
----
-
-## Nível 5 — RTSP local simulado
-
-```bash
-# Instalar ffmpeg e servir arquivo como RTSP local
-# (requer rtsp-simple-server ou mediamtx)
 mediamtx &
-ffmpeg -re -i videos/cenario_01.mp4 -c copy -f rtsp rtsp://localhost:8554/cam1
-
-# Usar URL RTSP no config
-# "source": "rtsp://localhost:8554/cam1"
+ffmpeg -re -stream_loop -1 -i videos/cenario_02_entrada_saida.mp4 \
+  -c copy -f rtsp rtsp://127.0.0.1:8554/cam1
 ```
 
----
+Na aplicação, use a POC calibrada com
+`--source rtsp://127.0.0.1:8554/cam1 --operation-active`. Interrompa a
+fonte **depois** de receber frames e depois restaure-a. Registre
+`STREAM_LOST` quando a captura detectar falhas e/ou `CAMERA_OFFLINE`
+quando o monitor detectar timeout de uma câmera antes online; meça o tempo
+até receber novos quadros. O indicador “Câmeras Online” do dashboard
+integrado não é evidência de reconexão: ele conta câmeras descobertas.
 
-## Nível 6 — Hardware real (Jetson + câmeras)
+## Nível 6 — Hardware e campo (planejado)
 
-### Checklist de hardware
+Valide Jetson Orin Nano, JetPack e PyTorch compatíveis, câmeras IP, rede
+PoE, armazenamento e áudio em ambiente controlado. Não há
+`config/jetson.json` nem pipeline TensorRT dedicado no repositório. Comece
+com uma cópia da configuração da POC para uma fonte RTSP antes de testar
+quatro fontes.
 
-- [ ] Jetson Orin Nano com JetPack 6.x
-- [ ] 4 câmeras IP com RTSP (resolução ≥ 720p, FPS ≥ 15)
-- [ ] Switch PoE com portas suficientes
-- [ ] Armazenamento ≥ 32 GB (SSD ou NVMe)
-- [ ] Saída de áudio para alarme sonoro
-
-### Instalação no Jetson
-
-```bash
-# Instalar dependências
-sudo apt-get install -y python3-pip python3-venv
-
-# Instalar PyTorch para Jetson (versão compatível com JetPack)
-# Ver: https://forums.developer.nvidia.com/t/pytorch-for-jetson
-
-pip install -e .
-
-# Testar com 1 câmera antes de escalar para 4
-python -m munck_safety.app \
-    --source rtsp://192.168.1.10:554/stream \
-    --config config/jetson.json \
-    --operation-active
-```
-
-### Métricas de aceitação de campo
-
-| Métrica | Meta |
-|---------|------|
-| FPS por câmera (4 simultâneas) | ≥ 10 |
-| Latência intrusão → alarme | ≤ 3 s |
+| Métrica | Meta proposta, não medida |
+|---|---|
+| FPS processado por câmera (4 simultâneas) | ≥ 10 |
+| Latência intrusão → alerta | ≤ 3 s |
 | Falso positivo / hora | < 2 |
 | Falso negativo / entrada intencional | < 5% |
-| Tempo de reconexão de câmera | ≤ 10 s |
-| Uptime no turno (8h) | ≥ 99% |
+| Tempo de reconexão | ≤ 10 s |
+| Uptime no turno (8 h) | ≥ 99% |
 
----
-
-## Métricas de regressão (executar após cada PR)
+## Cobertura de regressão
 
 ```bash
-# Suite completa de testes unitários
-pytest tests/ -v --tb=short
-
-# Checar cobertura mínima dos módulos críticos
-pytest tests/ --cov=munck_safety.rules --cov=munck_safety.ppe --cov-report=term-missing
+python -m pytest tests/ --cov=munck_safety.rules --cov=munck_safety.ppe --cov-report=term-missing
 ```

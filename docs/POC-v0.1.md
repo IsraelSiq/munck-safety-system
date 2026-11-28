@@ -25,10 +25,11 @@ validá-la exige um modelo adequado e um protocolo separado.
 
 2. Grave ou obtenha vídeos de uso autorizado com uma câmera fixa e uma pessoa
    real. Para a sequência principal, use uma pessoa visível que começa fora da
-   zona, entra nela, permanece alguns instantes e sai. Inclua alguns segundos
-   de imagem após a saída, com pelo menos cinco frames utilizáveis fora da zona
-   (`hysteresis_frames` da configuração), para que o sistema possa confirmar
-   `INTRUSION_END`. Prepare também, se possível, vídeos separados de uma pessoa
+   zona, entra nela, permanece alguns instantes e sai. A confirmação precisa
+   de três frames **processados** consecutivos dentro e a saída, de cinco
+   processados sem o track na zona. Deixe margem antes do fim do vídeo:
+   a captura pode descartar quadros e não simula a cadência original.
+   Prepare também, se possível, vídeos separados de uma pessoa
    que permanece fora da zona e de uma pessoa na zona com a operação inativa.
    Não publique imagens sem autorização dos participantes.
 
@@ -49,16 +50,19 @@ da configuração é convertido no índice inteiro da webcam pelo capturador.
 
 ## Calibrar a zona
 
-Use a ferramenta interativa sobre a mesma fonte que será usada na POC:
+Com OpenCV com suporte a GUI e sessão gráfica, use a ferramenta sobre a
+mesma fonte que será usada na POC:
 
 ```bash
-python scripts/calibrate_zone.py --source videos/poc_entrada_saida.mp4 --camera-id cam_poc
+python scripts/calibrate_zone.py --source videos/poc_entrada_saida.mp4 \
+  --camera-id poc_camera --zone-id poc_zona
 ```
 
 Clique para adicionar vértices, `Backspace` remove o último, `Enter` salva e
 `ESC` cancela. Copie o polígono normalizado (0 a 1) para `zones` em
 `config/poc-single-camera.json` e confira que o `camera_id` coincide com o da
-câmera configurada. Refaça a calibração se o enquadramento mudar.
+câmera configurada. A ferramenta não grava `level`; a zona da POC é
+crítica por padrão. Refaça a calibração se o enquadramento mudar.
 
 ## Usar `--evidence-dir`
 
@@ -132,7 +136,10 @@ porta 8080 para o dashboard. Não apague as evidências até confirmar que há c
   `--evidence-dir` para cada cenário (`artifacts/poc-entrada-saida/`,
   `artifacts/poc-fora-zona/` ou `artifacts/poc-sem-operacao/`).
 - No cenário positivo, procure `INTRUSION_START` e `INTRUSION_END`, além do
-  snapshot JPG associado ao início da intrusão.
+  snapshot JPG associado ao início da intrusão. Consulte
+  `/api/events?kind=INTRUSION_START` para obter o nome em `snapshot` e abra
+  `/snapshots/<nome>` no mesmo servidor. O painel de eventos não exibe os JPGs
+  automaticamente.
 - Registre para cada cenário: vídeo/fonte, configuração e zona usadas,
   horários, eventos esperados e observados, snapshots e qualquer falha ou
   detecção perdida.
