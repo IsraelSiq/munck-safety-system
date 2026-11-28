@@ -88,9 +88,16 @@ def main(argv=None) -> int:
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
     store.purge_old()
 
+    camera_healths = {
+        cam.camera_id: CameraHealth(camera_id=cam.camera_id, online=False, last_frame_ts=0.0)
+        for cam in cfg.cameras
+    }
     dashboard: DashboardServer | None = None
     if cfg.dashboard.enabled:
-        dashboard = DashboardServer(store, cfg.dashboard, cfg.alarm.artifacts_dir)
+        dashboard = DashboardServer(
+            store, cfg.dashboard, cfg.alarm.artifacts_dir,
+            camera_healths=camera_healths, health_cfg=cfg.health,
+        )
         dashboard.start()
 
     # --- Alarme (agora com store) ---
@@ -148,8 +155,6 @@ def main(argv=None) -> int:
     ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=alarm.handle)
 
     # --- Câmeras ---
-    camera_healths: dict[str, CameraHealth] = {}
-
     def on_health(h: CameraHealth) -> None:
         camera_healths[h.camera_id] = h
         if not h.online:
@@ -161,8 +166,6 @@ def main(argv=None) -> int:
 
     captures: list[CameraCapture] = []
     for cam_cfg in cfg.cameras:
-        h = CameraHealth(camera_id=cam_cfg.camera_id, online=False, last_frame_ts=0.0)
-        camera_healths[cam_cfg.camera_id] = h
         cap = CameraCapture(cam_cfg, on_health_change=on_health)
         captures.append(cap)
 

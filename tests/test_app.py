@@ -72,7 +72,9 @@ def test_main_wires_evidence_dir_to_components(
         observed["store_path"] = path
         return store
 
-    def make_dashboard(_, cfg, artifacts_dir: str) -> Mock:
+    def make_dashboard(_, cfg, artifacts_dir: str, *, camera_healths, health_cfg) -> Mock:
+        assert list(camera_healths) == [camera.camera_id for camera in poc_config.cameras]
+        assert health_cfg is poc_config.health
         observed["dashboard_artifacts"] = artifacts_dir
         return dashboard
 
