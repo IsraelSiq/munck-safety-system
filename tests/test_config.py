@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from munck_safety.config import Config
 from munck_safety.models import BoundingBox, Detection, Zone
@@ -49,6 +50,33 @@ class TestConfig:
         data["zones"][0]["points"] = [{"x": 0.1, "y": 0.1}, {"x": 0.9, "y": 0.9}]
         with pytest.raises(Exception):
             Config.from_dict(data)
+
+    def test_camera_id_duplicado_falha(self):
+        data = self._minimal_config()
+        data["cameras"].append({"camera_id": "cam_a", "source": "1"})
+        with pytest.raises(ValidationError, match="camera_id repetido em 'cameras': cam_a"):
+            Config.from_dict(data)
+
+    def test_zone_id_duplicado_em_cameras_diferentes_falha(self):
+        data = self._minimal_config()
+        data["cameras"].append({"camera_id": "cam_b", "source": "1"})
+        data["zones"].append({**data["zones"][0], "camera_id": "cam_b"})
+        with pytest.raises(ValidationError, match="zone_id repetido em 'zones': z1"):
+            Config.from_dict(data)
+
+    def test_zone_id_duplicado_na_mesma_camera_falha(self):
+        data = self._minimal_config()
+        data["zones"].append(dict(data["zones"][0]))
+        with pytest.raises(ValidationError, match="zone_id repetido em 'zones': z1"):
+            Config.from_dict(data)
+
+    def test_label_repetido_com_ids_unicos_valida(self):
+        data = self._minimal_config()
+        data["cameras"].append({"camera_id": "cam_b", "source": "1"})
+        data["zones"][0]["label"] = "Zona Munck"
+        data["zones"].append({**data["zones"][0], "zone_id": "z2", "camera_id": "cam_b"})
+        cfg = Config.from_dict(data)
+        assert [z.label for z in cfg.zones] == ["Zona Munck", "Zona Munck"]
 
     def test_from_file(self, tmp_path: Path):
         data = self._minimal_config()

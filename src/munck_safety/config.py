@@ -7,6 +7,7 @@ Uso:
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -105,6 +106,10 @@ class DashboardConfig(BaseModel):
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
 
+def _duplicates(ids: list[str]) -> list[str]:
+    return [i for i, n in Counter(ids).items() if n > 1]
+
+
 class Config(BaseModel):
     cameras: list[CameraConfig]
     zones: list[ZoneConfig]
@@ -116,6 +121,24 @@ class Config(BaseModel):
     ppe_zones: list[PPEZoneConfig] = Field(default_factory=list)
     ppe_detector: PPEDetectorConfig = Field(default_factory=PPEDetectorConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+
+    @model_validator(mode="after")
+    def _validate_unique_ids(self) -> Config:
+        dup_cameras = _duplicates([c.camera_id for c in self.cameras])
+        if dup_cameras:
+            raise ValueError(
+                f"camera_id repetido em 'cameras': {', '.join(dup_cameras)}. "
+                "Cada camera precisa de um camera_id unico."
+            )
+
+        dup_zones = _duplicates([z.zone_id for z in self.zones])
+        if dup_zones:
+            raise ValueError(
+                f"zone_id repetido em 'zones': {', '.join(dup_zones)}. "
+                "Cada zona precisa de um zone_id unico, mesmo em cameras "
+                "diferentes; use 'label' para repetir o nome exibido."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_zone_cameras(self) -> "Config":
