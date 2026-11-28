@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 import munck_safety.app as app
 from munck_safety.app import _EVENT_DB_FILENAME, _configure_evidence_dir, _parse_args
+from munck_safety.camera.capture import Frame
 from munck_safety.config import Config
+from munck_safety.detector import PersonDetector
+from munck_safety.models import EventKind, HealthStatus
+from munck_safety.utils import HealthMonitor
 
 
 @pytest.fixture
@@ -101,3 +108,90 @@ def test_main_wires_evidence_dir_to_components(
         "dashboard_artifacts": normalized_dir,
         "alarm_artifacts": normalized_dir,
     }
+
+
+def test_inference_failures_do_not_clear_intrusion(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pessoa entra, inferência falha por M frames, depois cena vazia real."""
+    hysteresis = poc_config.rules.hysteresis_frames
+    script = (
+        ["person"] * poc_config.rules.confirmation_frames
+        + ["error"] * hysteresis
+        + ["empty"] * hysteresis
+    )
+    poc_config.health.heartbeat_interval_s = 0.0
+    step = {"index": -1}
+    handlers: dict = {}
+    timeline: list[tuple[int, EventKind]] = []
+    statuses: list[tuple[str, HealthStatus]] = []
+
+    person = SimpleNamespace(boxes=[SimpleNamespace(
+        id=_scalar(7), conf=_scalar(0.9),
+        xyxy=[SimpleNamespace(tolist=lambda: [600.0, 300.0, 680.0, 600.0])],
+    )])
+
+    class ScriptedModel:
+        def track(self, frame, **kwargs):
+            outcome = script[step["index"]]
+            if outcome == "error":
+                raise ValueError("Invalid CUDA 'device=99' requested.")
+            return [person] if outcome == "person" else []
+
+    class ScriptedCapture:
+        def __init__(self, cam_cfg, on_health_change) -> None:
+            self._camera_id = cam_cfg.camera_id
+
+        def start(self) -> None: ...
+        def stop(self) -> None: ...
+
+        def get_frame(self, timeout: float):
+            step["index"] += 1
+            if step["index"] >= len(script):
+                handlers[app.signal.SIGINT](app.signal.SIGINT, None)
+                return None
+            return Frame(self._camera_id, np.zeros((720, 1280, 3), np.uint8),
+                         time.monotonic())
+
+    class RecordingHealthMonitor(HealthMonitor):
+        def tick(self, *args, **kwargs):
+            health = super().tick(*args, **kwargs)
+            if 0 <= step["index"] < len(script):
+                statuses.append((script[step["index"]], health.status))
+            return health
+
+    alarm = Mock()
+    alarm.handle.side_effect = lambda event: timeline.append((step["index"], event.kind))
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: poc_config), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "DashboardServer", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "AlarmManager", lambda *args, **kwargs: alarm)
+    monkeypatch.setattr(app, "HealthMonitor", RecordingHealthMonitor)
+    monkeypatch.setattr(app, "CameraCapture", ScriptedCapture)
+    monkeypatch.setattr(PersonDetector, "_load_model", lambda self, path: ScriptedModel())
+    monkeypatch.setattr(app.signal, "signal", lambda sig, handler: handlers.update({sig: handler}))
+
+    assert app.main(["--config", "unused.json", "--operation-active"]) == 0
+
+    safety = [
+        (script[i], kind) for i, kind in timeline
+        if i >= 0 and kind in (EventKind.INTRUSION_START, EventKind.INTRUSION_END,
+                    EventKind.MODEL_UNAVAILABLE)
+    ]
+    assert safety == [
+        ("person", EventKind.INTRUSION_START),
+        ("error", EventKind.MODEL_UNAVAILABLE),
+        ("empty", EventKind.INTRUSION_END),
+    ]
+    end_step = next(i for i, kind in timeline if kind == EventKind.INTRUSION_END)
+    assert end_step == len(script) - 1
+    assert {s for outcome, s in statuses if outcome == "error"} == {HealthStatus.FAILED}
+    assert {s for outcome, s in statuses if outcome == "empty"} == {HealthStatus.OK}
+
+
+def _scalar(value: float) -> SimpleNamespace:
+    """Imita um tensor escalar do ultralytics (`.item()`)."""
+    return SimpleNamespace(item=lambda: value)

@@ -209,9 +209,14 @@ def main(argv=None) -> int:
                 detections = detector.detect(frame.image, frame.camera_id)
 
                 # --- Motor de intrusão ---
-                occupancy = engine.process(
-                    detections, frame.camera_id, frame=frame.image
-                )
+                # Falha de inferência não é cena vazia: não conta para a
+                # histerese de saída nem encerra intrusões ativas.
+                if detections is None:
+                    detections, occupancy = [], {}
+                else:
+                    occupancy = engine.process(
+                        detections, frame.camera_id, frame=frame.image
+                    )
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
                 if dashboard:
