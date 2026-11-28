@@ -241,10 +241,13 @@ def main(argv=None) -> int:
 
             now = time.monotonic()
 
-            # Health tick (imediato em falha de inferência, que pode se
-            # recuperar antes do próximo intervalo sem ter sido reportada)
-            if inference_failed or now - last_health_tick >= cfg.health.heartbeat_interval_s:
+            # Health tick periódico, e imediato em falha de inferência (que pode
+            # se recuperar antes do próximo intervalo sem ter sido reportada)
+            # sem adiar o próximo tick periódico.
+            health_due = now - last_health_tick >= cfg.health.heartbeat_interval_s
+            if health_due:
                 last_health_tick = now
+            if health_due or inference_failed:
                 health_monitor.tick(
                     list(camera_healths.values()),
                     model_available=detector.available,
