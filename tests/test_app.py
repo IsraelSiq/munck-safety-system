@@ -9,7 +9,9 @@ import pytest
 
 import munck_safety.app as app
 from munck_safety.app import _EVENT_DB_FILENAME, _configure_evidence_dir, _parse_args
+from munck_safety.camera import CameraCapture
 from munck_safety.config import CameraConfig, Config
+from munck_safety.models import EventKind, SafetyEvent
 
 
 @pytest.fixture
@@ -176,3 +178,44 @@ def test_main_camera_scheduling(
     else:
         assert [poll_count for poll_count, _ in waits] == [4, 8]
         assert all(0 < seconds <= 0.1 for _, seconds in waits)
+
+
+def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Config(cameras=[CameraConfig(camera_id="cam_0", source="0")], zones=[])
+    cfg.dashboard.enabled = False
+    now = 100.0
+    first_heartbeat = now + cfg.health.heartbeat_interval_s
+    offline_at = []
+    shutdown = None
+
+    def register_signal(sig, handler) -> None:
+        nonlocal shutdown
+        if sig == app.signal.SIGINT:
+            shutdown = handler
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        if now == first_heartbeat:
+            shutdown(app.signal.SIGINT, None)
+        now = first_heartbeat
+
+    def handle(event: SafetyEvent) -> None:
+        if event.kind == EventKind.CAMERA_OFFLINE:
+            offline_at.append(now)
+
+    monkeypatch.setattr(app.Config, "from_file", lambda _: cfg)
+    monkeypatch.setattr(app, "configure_logging", Mock())
+    monkeypatch.setattr(app, "EventStore", Mock())
+    monkeypatch.setattr(app, "AlarmManager", Mock(return_value=SimpleNamespace(handle=handle)))
+    monkeypatch.setattr(app, "RulesEngine", Mock())
+    monkeypatch.setattr(app, "PersonDetector", Mock(return_value=Mock(available=True)))
+    monkeypatch.setattr(app, "PPEMonitor", Mock())
+    monkeypatch.setattr(CameraCapture, "start", CameraCapture._mark_online)
+    monkeypatch.setattr(CameraCapture, "stop", Mock())
+    monkeypatch.setattr(app.signal, "signal", register_signal)
+    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+
+    assert app.main([]) == 0
+    assert offline_at == [first_heartbeat]

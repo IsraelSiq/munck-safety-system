@@ -186,7 +186,7 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    last_health_tick = 0.0
+    last_health_tick = time.monotonic()
     last_purge_ts = time.monotonic()
     PURGE_INTERVAL_S = 3600.0  # purge de eventos antigos a cada hora
 
