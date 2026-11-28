@@ -110,17 +110,14 @@ def test_main_wires_evidence_dir_to_components(
     }
 
 
-def test_inference_failures_do_not_clear_intrusion(
-    poc_config: Config, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Pessoa entra, inferência falha por M frames, depois cena vazia real."""
-    hysteresis = poc_config.rules.hysteresis_frames
-    script = (
-        ["person"] * poc_config.rules.confirmation_frames
-        + ["error"] * hysteresis
-        + ["empty"] * hysteresis
-    )
-    poc_config.health.heartbeat_interval_s = 0.0
+def _run_scripted_main(
+    config: Config, monkeypatch: pytest.MonkeyPatch, script: list[str]
+) -> tuple[list[tuple[int, EventKind]], list[tuple[str, HealthStatus]]]:
+    """Roda `app.main` com um frame por item do script: "person", "error" ou "empty".
+
+    Retorna os eventos, com o índice do frame em que ocorreram, e os status de
+    saúde, rotulados com o item do script.
+    """
     step = {"index": -1}
     handlers: dict = {}
     timeline: list[tuple[int, EventKind]] = []
@@ -163,7 +160,7 @@ def test_inference_failures_do_not_clear_intrusion(
     alarm = Mock()
     alarm.handle.side_effect = lambda event: timeline.append((step["index"], event.kind))
     monkeypatch.setattr(
-        app.Config, "from_file", classmethod(lambda cls, _: poc_config), raising=True
+        app.Config, "from_file", classmethod(lambda cls, _: config), raising=True
     )
     monkeypatch.setattr(app, "configure_logging", lambda _: None)
     monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: Mock())
@@ -175,21 +172,46 @@ def test_inference_failures_do_not_clear_intrusion(
     monkeypatch.setattr(app.signal, "signal", lambda sig, handler: handlers.update({sig: handler}))
 
     assert app.main(["--config", "unused.json", "--operation-active"]) == 0
+    return [(i, kind) for i, kind in timeline if 0 <= i < len(script)], statuses
 
-    safety = [
-        (script[i], kind) for i, kind in timeline
-        if i >= 0 and kind in (EventKind.INTRUSION_START, EventKind.INTRUSION_END,
-                    EventKind.MODEL_UNAVAILABLE)
-    ]
-    assert safety == [
+
+SAFETY_KINDS = (EventKind.INTRUSION_START, EventKind.INTRUSION_END, EventKind.MODEL_UNAVAILABLE)
+
+
+def test_inference_failures_do_not_clear_intrusion(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pessoa entra, inferência falha por M frames, depois cena vazia real."""
+    hysteresis = poc_config.rules.hysteresis_frames
+    script = (
+        ["person"] * poc_config.rules.confirmation_frames
+        + ["error"] * hysteresis
+        + ["empty"] * hysteresis
+    )
+    poc_config.health.heartbeat_interval_s = 0.0
+
+    timeline, statuses = _run_scripted_main(poc_config, monkeypatch, script)
+
+    safety = [(i, k) for i, k in timeline if k in SAFETY_KINDS]
+    assert [(script[i], k) for i, k in safety] == [
         ("person", EventKind.INTRUSION_START),
         ("error", EventKind.MODEL_UNAVAILABLE),
         ("empty", EventKind.INTRUSION_END),
     ]
-    end_step = next(i for i, kind in timeline if kind == EventKind.INTRUSION_END)
-    assert end_step == len(script) - 1
+    assert safety[-1][0] == len(script) - 1
     assert {s for outcome, s in statuses if outcome == "error"} == {HealthStatus.FAILED}
     assert {s for outcome, s in statuses if outcome == "empty"} == {HealthStatus.OK}
+
+
+def test_inference_failure_between_heartbeats_is_reported(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Falha que se recupera antes do próximo heartbeat ainda gera MODEL_UNAVAILABLE."""
+    poc_config.health.heartbeat_interval_s = 3600.0
+
+    timeline, _ = _run_scripted_main(poc_config, monkeypatch, ["empty", "error", "empty"])
+
+    assert (1, EventKind.MODEL_UNAVAILABLE) in timeline
 
 
 def _scalar(value: float) -> SimpleNamespace:

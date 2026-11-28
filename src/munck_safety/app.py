@@ -196,6 +196,7 @@ def main(argv=None) -> int:
 
     try:
         while _running:
+            inference_failed = False
             for cap in captures:
                 frame = cap.get_frame(timeout=0.1)
                 if frame is None:
@@ -212,6 +213,7 @@ def main(argv=None) -> int:
                 # Falha de inferência não é cena vazia: não conta para a
                 # histerese de saída nem encerra intrusões ativas.
                 if detections is None:
+                    inference_failed = True
                     detections, occupancy = [], {}
                 else:
                     occupancy = engine.process(
@@ -239,8 +241,9 @@ def main(argv=None) -> int:
 
             now = time.monotonic()
 
-            # Health tick
-            if now - last_health_tick >= cfg.health.heartbeat_interval_s:
+            # Health tick (imediato em falha de inferência, que pode se
+            # recuperar antes do próximo intervalo sem ter sido reportada)
+            if inference_failed or now - last_health_tick >= cfg.health.heartbeat_interval_s:
                 last_health_tick = now
                 health_monitor.tick(
                     list(camera_healths.values()),
