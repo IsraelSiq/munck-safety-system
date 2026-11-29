@@ -465,11 +465,16 @@ def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm
     (artifacts / "snapshots" / name).write_bytes(b"\xff\xd8\xffatual")
     (artifacts / name).write_bytes(b"\xff\xd8\xfflegado")
 
-    with capture_logs() as logs:
-        AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    _backdate(artifacts / name, time.time() - 10 * 86400)
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    renamed = artifacts / "snapshots" / name.replace("snapshot_", "snapshot_legacy1_", 1)
     assert (artifacts / "snapshots" / name).read_bytes() == b"\xff\xd8\xffatual"
-    assert (artifacts / name).exists()
-    assert any(e["event"] == "snapshot_migration_failed" for e in logs)
+    assert not (artifacts / name).exists()
+    assert renamed.read_bytes() == b"\xff\xd8\xfflegado"
+    alarm.purge_older_than(time.time() - 7 * 86400)
+    assert not renamed.exists()
+    assert (artifacts / "snapshots" / name).exists()
 
     def deny(path):
         raise PermissionError(13, "denied", str(path))
@@ -593,7 +598,7 @@ def test_s6_leituras_ignoram_eventos_vencidos_antes_do_purge(tmp_path):
 
 
 def test_s6_purge_sem_dir_fd_remove_vencido_e_recusa_raiz_link(tmp_path, quiet_alarm, monkeypatch):
-    monkeypatch.setattr("munck_safety.alarm.manager._DIR_FD_PURGE", False)
+    monkeypatch.setattr("munck_safety.alarm.manager._DIR_FD_OK", False)
     artifacts = tmp_path / "artifacts"
     alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
     snaps = artifacts / "snapshots"
@@ -610,3 +615,42 @@ def test_s6_purge_sem_dir_fd_remove_vencido_e_recusa_raiz_link(tmp_path, quiet_a
     _backdate(moved / new.name, 0)
     alarm.purge_older_than(time.time())
     assert (moved / new.name).exists()
+
+
+@pytest.mark.parametrize("dir_fd_ok", [True, False])
+def test_s2_gravacao_nao_segue_snapshots_trocada_por_link(tmp_path, quiet_alarm,
+                                                          monkeypatch, dir_fd_ok):
+    monkeypatch.setattr("munck_safety.alarm.manager._DIR_FD_OK", dir_fd_ok)
+    artifacts = tmp_path / "artifacts"
+    store = EventStore(str(artifacts / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    alarm.handle(_event())
+    saved = store.query()["items"][0]["snapshot"]
+    assert (artifacts / "snapshots" / saved).read_bytes().startswith(b"\xff\xd8\xff")
+    assert ((artifacts / "snapshots" / saved).stat().st_mode & 0o777) == 0o600
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.rmtree(artifacts / "snapshots")
+    (artifacts / "snapshots").symlink_to(outside, target_is_directory=True)
+    with capture_logs() as logs:
+        alarm.handle(_event())
+    assert list(outside.iterdir()) == []
+    assert store.query()["items"][0]["snapshot"] is None
+    assert any(e["event"] == "snapshot_error" for e in logs)
+
+
+def test_s6_raiz_link_e_recusada_antes_de_abrir_o_sqlite(tmp_path, monkeypatch):
+    import munck_safety.app as app
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    evidence = tmp_path / "evidence"
+    evidence.symlink_to(outside, target_is_directory=True)
+    opened = []
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *a, **k: opened.append(a))
+    with pytest.raises(RuntimeError, match="redirecionada"):
+        app.main(["--config", "config/poc-single-camera.json",
+                  "--evidence-dir", str(evidence)])
+    assert opened == []
+    assert list(outside.iterdir()) == []

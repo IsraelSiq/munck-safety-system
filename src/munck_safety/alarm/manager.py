@@ -8,6 +8,8 @@ Gerenciador de alarmes e evidências.
 """
 from __future__ import annotations
 
+import errno
+import itertools
 import json
 import os
 import re
@@ -34,11 +36,16 @@ _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
 SNAPSHOT_DIRNAME = "snapshots"
 SNAPSHOT_NAME_RE = re.compile(r"snapshot_[A-Za-z0-9_-]+\.jpg")
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
-_DIR_FD_PURGE = (
+_DIR_FD_OK = (
     hasattr(os, "O_NOFOLLOW")
     and hasattr(os, "O_DIRECTORY")
+    and os.open in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
     and os.scandir in os.supports_fd
+)
+_SNAPSHOT_WRITE_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 )
 
 
@@ -48,8 +55,7 @@ class AlarmManager:
     def __init__(self, cfg: AlarmConfig, store=None) -> None:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
-        self._artifacts = _private_dir(Path(cfg.artifacts_dir))
-        self._snapshots = _private_dir(self._artifacts / SNAPSHOT_DIRNAME)
+        self._artifacts, self._snapshots = prepare_evidence_dir(cfg.artifacts_dir)
         self._adopt_legacy_snapshots()
         self._log_path = self._artifacts / "events.jsonl"
         self._log_lock = threading.Lock()
@@ -68,12 +74,40 @@ class AlarmManager:
             return
         for entry in entries:
             try:
-                # link + unlink: nunca sobrescreve um snapshot já existente em snapshots/.
-                os.link(entry.path, self._snapshots / entry.name)
-                os.unlink(entry.path)
+                self._adopt_legacy_snapshot(entry)
             except OSError as exc:
                 log.warning("snapshot_migration_failed", file=entry.name,
                             error=type(exc).__name__)
+
+    def _adopt_legacy_snapshot(self, entry: os.DirEntry) -> None:
+        # link + unlink nunca sobrescreve. Na colisão, o legado entra com outro nome:
+        # sem evento associado, não é servido e segue a retenção por mtime como órfão.
+        dest = entry.name
+        for n in itertools.count(1):
+            try:
+                os.link(entry.path, self._snapshots / dest)
+                break
+            except FileExistsError:
+                dest = f"snapshot_legacy{n}_{entry.name.removeprefix('snapshot_')}"
+        os.unlink(entry.path)
+
+    def _open_snapshots_dir(self) -> int:
+        """Descritor da pasta snapshots/ real; falha com OSError se ela virou link."""
+        return os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def _write_snapshot(self, name: str, data: bytes) -> None:
+        if _DIR_FD_OK:
+            dir_fd = self._open_snapshots_dir()
+            try:
+                fd = os.open(name, _SNAPSHOT_WRITE_FLAGS, 0o600, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+        else:
+            if self._snapshots.is_symlink():
+                raise OSError(errno.ELOOP, "snapshots/ redirecionada")
+            fd = os.open(self._snapshots / name, _SNAPSHOT_WRITE_FLAGS, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
 
     def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)
@@ -150,11 +184,12 @@ class AlarmManager:
             ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%f")
             cam = _UNSAFE_NAME_CHARS.sub("_", event.camera_id or "unknown")
             name = f"snapshot_{ts}_{cam}_{event.kind.value}.jpg"
-            path = self._snapshots / name
-            if not cv2.imwrite(str(path), event.frame):
-                log.warning("snapshot_error", path=str(path), error="cv2.imwrite returned False")
+            ok, buf = cv2.imencode(".jpg", event.frame)
+            if not ok:
+                log.warning("snapshot_error", file=name, error="cv2.imencode returned False")
                 return None
-            log.info("snapshot_saved", path=str(path))
+            self._write_snapshot(name, buf.tobytes())
+            log.info("snapshot_saved", file=name)
             return name
         except Exception as exc:
             log.warning("snapshot_error", error=str(exc))
@@ -184,7 +219,7 @@ class AlarmManager:
             log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
 
     def _purge_snapshots(self, cutoff_ts: float) -> int:
-        if not _DIR_FD_PURGE:
+        if not _DIR_FD_OK:
             # Sem dir_fd (ex.: Windows): recusa a raiz redirecionada e remove por caminho.
             if self._snapshots.is_symlink():
                 log.warning("snapshot_purge_failed", error="SymlinkRoot")
@@ -193,7 +228,7 @@ class AlarmManager:
                 self._snapshots, lambda n: os.unlink(self._snapshots / n), cutoff_ts)
         # O descritor com O_NOFOLLOW confina listagem e unlink à pasta real snapshots/.
         try:
-            dir_fd = os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            dir_fd = self._open_snapshots_dir()
         except OSError as exc:
             log.warning("snapshot_purge_failed", error=type(exc).__name__)
             return 0
@@ -283,6 +318,12 @@ class AlarmManager:
         log.warning("sound_backend", backend="terminal_beep",
                     hint="Instale pygame para alarme sonoro completo.")
         return "beep"
+
+
+def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
+    """Valida e provisiona a pasta de evidências e snapshots/ antes de qualquer gravação."""
+    artifacts = _private_dir(Path(artifacts_dir))
+    return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
 
 
 def _private_dir(path: Path) -> Path:

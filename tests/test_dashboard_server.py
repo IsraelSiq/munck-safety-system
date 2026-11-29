@@ -119,7 +119,7 @@ def test_summary_tracks_camera_health_and_keeps_last_frame(tmp_path):
 class TestSnapshotServing:
     def test_gravacao_falha_preserva_evento_sem_snapshot(self, snapshot_event, monkeypatch):
         alarm, event, _, store, _ = snapshot_event
-        monkeypatch.setattr(cv2, "imwrite", lambda path, frame: False)
+        monkeypatch.setattr(cv2, "imencode", lambda ext, frame: (False, None))
 
         with capture_logs() as logs:
             alarm.handle(event)

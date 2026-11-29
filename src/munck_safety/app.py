@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event
 
-from munck_safety.alarm import AlarmManager
+from munck_safety.alarm import AlarmManager, prepare_evidence_dir
 from munck_safety.camera import CameraCapture
 from munck_safety.config import CameraConfig, Config
 from munck_safety.dashboard import DashboardServer, EventStore
@@ -90,6 +90,8 @@ def main(argv=None) -> int:
              ppe_zones=len(cfg.ppe_zones))
 
     # --- Persistência e Dashboard ---
+    # A pasta é validada (sem link, 0700) antes de o SQLite abrir qualquer arquivo nela.
+    prepare_evidence_dir(cfg.alarm.artifacts_dir)
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
 
     camera_healths = {

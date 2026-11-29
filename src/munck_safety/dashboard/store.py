@@ -61,6 +61,10 @@ class EventStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._retention_days = retention_days
         self._lock = threading.Lock()
+        # Cria o banco já privado (0600) antes de o SQLite abri-lo.
+        os.close(os.open(self._path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                         0o600))
+        os.chmod(self._path, 0o600)
         self._init_db()
 
     # ------------------------------------------------------------------
@@ -258,7 +262,6 @@ class EventStore:
     def _init_db(self) -> None:
         with self._conn() as conn:
             conn.executescript(_SCHEMA)
-        os.chmod(self._path, 0o600)
         log.info("event_store_ready", path=str(self._path))
 
     @contextmanager

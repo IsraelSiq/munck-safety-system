@@ -19,6 +19,11 @@ from munck_safety.models import EventKind, HealthStatus, SafetyEvent
 from munck_safety.utils import HealthMonitor
 
 
+@pytest.fixture(autouse=True)
+def _no_evidence_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app, "prepare_evidence_dir", lambda _: None)
+
+
 @pytest.fixture
 def poc_config() -> Config:
     path = Path(__file__).resolve().parents[1] / "config" / "poc-single-camera.json"
