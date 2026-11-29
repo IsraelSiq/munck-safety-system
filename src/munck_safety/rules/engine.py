@@ -65,7 +65,7 @@ class RulesEngine:
         self._states: dict[str, dict[int, _TrackState]] = {
             z.zone_id: {} for z in self._zones
         }
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._operation_active: bool = False
 
     @property
@@ -75,20 +75,18 @@ class RulesEngine:
 
     @operation_active.setter
     def operation_active(self, value: bool) -> None:
-        events: list[SafetyEvent] = []
         with self._lock:
             if value != self._operation_active:
                 self._operation_active = value
                 kind = EventKind.OPERATION_START if value else EventKind.OPERATION_END
-                events.append(SafetyEvent(
+                self._emit(SafetyEvent(
                     kind=kind, severity=Severity.INFO,
                     camera_id=None, track_id=None, zone_id=None,
                     message="Operacao iniciada." if value else "Operacao encerrada.",
                 ))
                 if not value:
-                    events.extend(self._clear_all_active())
-        for event in events:
-            self._emit(event)
+                    for event in self._clear_all_active():
+                        self._emit(event)
 
     def process(
         self,
@@ -145,9 +143,9 @@ class RulesEngine:
                     if event is not None:
                         events.append(event)
 
-        for event in events:
-            self._emit(event)
-        return occupancy
+            for event in events:
+                self._emit(event)
+            return occupancy
 
     def _handle_entry(
         self,

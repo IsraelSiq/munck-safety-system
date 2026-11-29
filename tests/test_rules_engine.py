@@ -263,3 +263,37 @@ class TestCameraScope:
 
         intrusions = [e for e in events if e.kind == EventKind.INTRUSION_START]
         assert not intrusions
+
+
+def test_desativar_operacao_concorrente_nao_reordena_intrusion_start(zone_cfg):
+    import threading
+
+    rules_cfg = RulesConfig(confirmation_frames=1, hysteresis_frames=2, cooldown_s=0.0)
+    events: list[EventKind] = []
+    entered_emit = threading.Event()
+
+    def on_event(ev: SafetyEvent) -> None:
+        if ev.kind == EventKind.INTRUSION_START:
+            entered_emit.set()
+            time.sleep(0.05)
+        events.append(ev.kind)
+
+    engine = RulesEngine(rules_cfg, [zone_cfg], on_event=on_event)
+    engine.operation_active = True
+    events.clear()
+
+    det = make_detection(foot_x=0.5, foot_y=0.5)
+    t_proc = threading.Thread(target=engine.process, args=([det], "cam_a"))
+    t_proc.start()
+    assert entered_emit.wait(timeout=2)
+
+    t_stop = threading.Thread(target=setattr, args=(engine, "operation_active", False))
+    t_stop.start()
+    t_proc.join(timeout=2)
+    t_stop.join(timeout=2)
+
+    assert events == [
+        EventKind.INTRUSION_START,
+        EventKind.OPERATION_END,
+        EventKind.INTRUSION_END,
+    ]
