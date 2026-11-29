@@ -1,0 +1,79 @@
+# Instalação local — demonstração Munck
+
+Esta POC usa **uma câmera simulada por arquivo**, detecção de pessoas em CPU e
+um dashboard local. As zonas são ilustrativas, sem calibração de campo. Não
+use para segurança operacional. EPI, alarmes sonoros e câmeras reais não fazem
+parte deste perfil.
+
+## Instalar e executar
+
+Em Linux x86_64 (Ubuntu 24.04), use Python 3.12, Git, Bash, curl, sha256sum e
+[uv 0.13.10](https://docs.astral.sh/uv/getting-started/installation/). Não é
+necessário Docker, GPU ou uma sessão gráfica.
+
+Na raiz de um clone do repositório:
+
+```bash
+bash scripts/setup_demo.sh
+SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/demo.json --operation-active
+```
+
+O script cria/sincroniza `.venv` a partir de `uv.lock` e verifica os arquivos
+baixados contra `scripts/demo-assets.txt`. Se um arquivo existente falhar na
+verificação, remova-o e repita a instalação. Para um teste sem cache de pacotes,
+use `UV_NO_CACHE=1 bash scripts/setup_demo.sh` em um clone novo.
+
+Abra <http://127.0.0.1:8080/>. A aplicação também oferece o resumo em
+`/api/summary` e o MJPEG em `/camera/cam_demo/stream`. O clipe é finito: a
+captura lê o arquivo sem respeitar seu ritmo de exibição e não o repete. Ao
+chegar ao fim, o dashboard continua no ar; para repetir, pare com Ctrl+C e
+execute novamente. Não use a duração da sessão como medida de desempenho.
+
+O perfil escuta somente em loopback. Não exponha a porta por proxy ou túnel.
+Os snapshots estão desabilitados e os eventos ficam em `artifacts/demo/`,
+fora do Git. Para limpar os dados da demo, pare a aplicação e remova apenas
+esse diretório.
+
+## Origem dos arquivos
+
+- **YOLO11n**: [Ultralytics Assets, release v8.3.0](https://github.com/ultralytics/assets/releases/tag/v8.3.0),
+  pesos `yolo11n.pt`. [Licença AGPL-3.0 da Ultralytics](https://www.ultralytics.com/license).
+- **Clipe com pessoas**: `People-counting-compressed.mp4`, amostra oficial do
+  [Ultralytics Assets, release v0.0.0](https://github.com/ultralytics/assets/releases/tag/v0.0.0);
+  [licença AGPL-3.0 do repositório de assets](https://github.com/ultralytics/assets/blob/main/LICENSE).
+
+Os links diretos e os SHA-256 estão no manifesto. A configuração usa os arquivos
+verificados em `videos/`, que não são versionados.
+
+## Preview e calibração (opcionais, com interface gráfica)
+
+Use outra venv em uma sessão gráfica Linux com as bibliotecas de Qt/X11 do
+sistema (no Ubuntu, inclua `libgl1` e `libxcb-cursor0`). Não combine os extras
+`demo` e `gui`: OpenCV e Ultralytics fornecem os mesmos módulos nos dois perfis.
+
+```bash
+UV_PROJECT_ENVIRONMENT=artifacts/gui-venv uv sync --locked --python 3.12 --extra gui --no-dev
+mkdir -p artifacts/demo
+artifacts/gui-venv/bin/python scripts/calibrate_zone.py --source videos/People-counting-compressed.mp4 --camera-id cam_demo --output artifacts/demo/zones.json
+artifacts/gui-venv/bin/munck-safety --config config/demo.json --show-preview --operation-active
+```
+
+Use o clipe baixado no passo anterior. Para gravar a calibração, marque no
+mínimo três vértices e pressione Enter. As zonas exportadas não alteram a
+configuração da demo.
+
+## Dependências e CI
+
+`pyproject.toml` contém as faixas e `uv.lock` fixa as resoluções e hashes dos
+dois perfis para Linux x86_64/Python 3.12. Atualize o lock com a mesma versão do
+uv. O perfil `demo` usa a distribuição oficial
+`ultralytics-opencv-headless`, que depende de `opencv-python-headless`; o
+perfil `gui` usa `ultralytics` e `opencv-python`. O lock usa wheels de CPU do
+índice do PyTorch. `requirements.txt` é apenas uma entrada de compatibilidade
+para pip (instala os extras `demo` e `web`, **sem** o lock nem o índice CPU).
+O extra `web` é para o servidor legado Flask, não para o dashboard da demo.
+
+O check **Python CI / Python 3.12 checks** testa com pytest e importa o wheel
+instalado, verifica a configuração local e audita as dependências travadas do
+perfil de CI com pip-audit. O Ruff é informativo enquanto o projeto resolve as
+violações existentes.
