@@ -1171,15 +1171,18 @@ class DashboardServer:
         if self._server:
             sse_broker.wake_all()
             self._frames.close()
-            self._server.shutdown()
+            if self._thread is not None and self._thread.is_alive():
+                self._server.shutdown()
             self._server.server_close()
             self._server = None
             self._frames = FrameStore()
         if self._thread:
-            self._thread.join(timeout=5.0)
+            if self._thread.ident is not None:
+                self._thread.join(timeout=5.0)
             self._thread = None
         if self._ping_thread:
-            self._ping_thread.join(timeout=5.0)
+            if self._ping_thread.ident is not None:
+                self._ping_thread.join(timeout=5.0)
             self._ping_thread = None
         with self._handlers_cond:
             deadline = time.monotonic() + 3.0
