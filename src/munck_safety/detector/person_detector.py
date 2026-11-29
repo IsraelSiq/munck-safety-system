@@ -85,6 +85,7 @@ class PersonDetector:
             iou=self._iou,
             classes=[self._cls],
             device=self._device,
+            tracker="bytetrack.yaml",
             persist=True,
             verbose=False,
         )
