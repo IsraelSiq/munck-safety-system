@@ -103,7 +103,7 @@ class AlarmManager:
             finally:
                 os.close(dir_fd)
         else:
-            if self._snapshots.is_symlink():
+            if _is_redirected(self._snapshots):
                 raise OSError(errno.ELOOP, "snapshots/ redirecionada")
             fd = os.open(self._snapshots / name, _SNAPSHOT_WRITE_FLAGS, 0o600)
         with os.fdopen(fd, "wb") as f:
@@ -221,8 +221,13 @@ class AlarmManager:
     def _purge_snapshots(self, cutoff_ts: float) -> int:
         if not _DIR_FD_OK:
             # Sem dir_fd (ex.: Windows): recusa a raiz redirecionada e remove por caminho.
-            if self._snapshots.is_symlink():
-                log.warning("snapshot_purge_failed", error="SymlinkRoot")
+            try:
+                redirected = _is_redirected(self._snapshots)
+            except OSError as exc:
+                log.warning("snapshot_purge_failed", error=type(exc).__name__)
+                return 0
+            if redirected:
+                log.warning("snapshot_purge_failed", error="RedirectedRoot")
                 return 0
             return self._purge_snapshot_entries(
                 self._snapshots, lambda n: os.unlink(self._snapshots / n), cutoff_ts)
@@ -326,10 +331,15 @@ def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
     return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
 
 
+def _is_redirected(path: Path) -> bool:
+    """Link simbólico ou junção do Windows: a pasta resolve para outro lugar."""
+    return path.is_symlink() or path.resolve() != path.parent.resolve() / path.name
+
+
 def _private_dir(path: Path) -> Path:
     """Cria a pasta de evidências só para o dono (0700) e recusa link ou não-diretório."""
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.is_symlink() or not path.is_dir():
+    if _is_redirected(path) or not path.is_dir():
         raise RuntimeError(f"pasta de evidências redirecionada ou inválida: {path.name}")
     os.chmod(path, 0o700)
     return path

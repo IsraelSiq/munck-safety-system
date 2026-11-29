@@ -654,3 +654,34 @@ def test_s6_raiz_link_e_recusada_antes_de_abrir_o_sqlite(tmp_path, monkeypatch):
                   "--evidence-dir", str(evidence)])
     assert opened == []
     assert list(outside.iterdir()) == []
+
+
+def test_s6_purge_sem_dir_fd_recusa_juncao_e_tolera_erro_de_acesso(tmp_path, quiet_alarm,
+                                                                   monkeypatch):
+    import munck_safety.alarm.manager as manager
+    monkeypatch.setattr(manager, "_DIR_FD_OK", False)
+    artifacts = tmp_path / "artifacts"
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    snap = artifacts / "snapshots" / "snapshot_old_cam_a_X.jpg"
+    snap.write_bytes(b"\xff\xd8\xff")
+    _backdate(snap, 0)
+
+    real_resolve = Path.resolve
+
+    def junction_resolve(self, *a, **k):
+        if self.name == "snapshots":
+            return tmp_path / "elsewhere"
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", junction_resolve)
+    alarm.purge_older_than(time.time())
+    assert snap.exists()
+
+    def denied(_):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(manager, "_is_redirected", denied)
+    with capture_logs() as logs:
+        alarm.purge_older_than(time.time())
+    assert snap.exists()
+    assert any(e["event"] == "snapshot_purge_failed" for e in logs)
