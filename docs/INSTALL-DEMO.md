@@ -50,14 +50,18 @@ verificados em `videos/`, que não são versionados.
 ## Preview e calibração (opcionais, com interface gráfica)
 
 Use outra venv em uma sessão gráfica Linux com as bibliotecas de Qt/X11 do
-sistema (no Ubuntu, inclua `libgl1` e `libxcb-cursor0`). Não combine os extras
-`demo` e `gui`: OpenCV e Ultralytics fornecem os mesmos módulos nos dois perfis.
+sistema (no Ubuntu, inclua `libgl1` e `libxcb-cursor0`). A variante GUI roda
+a partir de `src/` sem instalar o pacote: o wheel exige as distribuições
+headless, que não podem coexistir com as GUI na mesma venv.
 
 ```bash
-UV_PROJECT_ENVIRONMENT=artifacts/gui-venv uv sync --locked --python 3.12 --extra gui --group bootstrap --no-dev --no-build-isolation-package munck-safety-system
+UV_PROJECT_ENVIRONMENT=artifacts/gui-venv uv sync --locked --python 3.12 \
+  --group gui --group bootstrap --no-dev --no-install-project \
+  --no-install-package opencv-python-headless --no-install-package ultralytics-opencv-headless
 mkdir -p artifacts/demo
 artifacts/gui-venv/bin/python scripts/calibrate_zone.py --source videos/People-counting-compressed.mp4 --camera-id cam_demo --output artifacts/demo/zones.json
-SDL_AUDIODRIVER=dummy artifacts/gui-venv/bin/munck-safety --config config/demo.json --show-preview --operation-active
+PYTHONPATH=src SDL_AUDIODRIVER=dummy artifacts/gui-venv/bin/python -m munck_safety.app \
+  --config config/demo.json --show-preview --operation-active
 ```
 
 Use o clipe baixado no passo anterior. Para gravar a calibração, marque no
@@ -68,14 +72,12 @@ configuração da demo.
 
 `pyproject.toml` contém as faixas e `uv.lock` fixa as resoluções e hashes dos
 dois perfis para Linux x86_64/Python 3.12. O pacote declara suporte apenas à
-série 3.12. Atualize o lock com a mesma versão do uv. O perfil `demo` usa a distribuição oficial
-`ultralytics-opencv-headless`, que depende de `opencv-python-headless`; o
-perfil `gui` usa `ultralytics` e `opencv-python`. O lock usa wheels de CPU do
-índice do PyTorch. `requirements.txt` é apenas uma entrada de compatibilidade
-para pip (instala os extras `demo` e `web`, **sem** o lock nem o índice CPU).
-O extra `web` é para o servidor legado Flask, não para o dashboard da demo.
-Para uma instalação manual com pip sem o legado, use `pip install -e '.[demo]'`;
-`pip install -e .` sozinho não seleciona OpenCV nem Ultralytics.
+série 3.12. Atualize o lock com a mesma versão do uv. A instalação padrão usa as
+distribuições `ultralytics-opencv-headless` e `opencv-python-headless`; o grupo
+`gui` usa `ultralytics` e `opencv-python`. O lock usa wheels de CPU do
+índice do PyTorch. `pip install .` instala o pacote sem o legado; o
+`requirements.txt` também instala o extra `web` para o servidor Flask legado.
+Nenhuma das duas opções com pip usa o lock nem o índice CPU.
 
 O check **Python CI / Python 3.12 checks** testa com pytest e importa o wheel
 instalado, verifica a configuração local e audita com pip-audit as versões

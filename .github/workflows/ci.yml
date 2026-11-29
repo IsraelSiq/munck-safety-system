@@ -26,7 +26,7 @@ jobs:
           version: '0.13.10'
           enable-cache: true
       - name: Install locked dependencies
-        run: uv sync --locked --python 3.12 --extra demo --extra web --extra dev --group ci --no-install-project
+        run: uv sync --locked --python 3.12 --extra web --extra dev --group ci --no-install-project
       - name: Build and install wheel
         run: |
           .venv/bin/python -m build --wheel --no-isolation

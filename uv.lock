@@ -7,10 +7,6 @@ resolution-markers = [
 supported-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
-conflicts = [[
-    { package = "munck-safety-system", extra = "demo" },
-    { package = "munck-safety-system", extra = "gui" },
-]]
 
 [[package]]
 name = "annotated-types"
@@ -434,6 +430,7 @@ source = { editable = "." }
 dependencies = [
     { name = "lap" },
     { name = "numpy" },
+    { name = "opencv-python-headless" },
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -442,22 +439,15 @@ dependencies = [
     { name = "structlog" },
     { name = "torch" },
     { name = "torchvision" },
+    { name = "ultralytics-opencv-headless" },
 ]
 
 [package.optional-dependencies]
-demo = [
-    { name = "opencv-python-headless" },
-    { name = "ultralytics-opencv-headless" },
-]
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-timeout" },
     { name = "ruff" },
-]
-gui = [
-    { name = "opencv-python" },
-    { name = "ultralytics" },
 ]
 web = [
     { name = "flask" },
@@ -478,6 +468,10 @@ ci = [
     { name = "setuptools" },
     { name = "wheel" },
 ]
+gui = [
+    { name = "opencv-python" },
+    { name = "ultralytics" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -485,8 +479,7 @@ requires-dist = [
     { name = "flask-socketio", marker = "extra == 'web'", specifier = ">=5.3" },
     { name = "lap", specifier = ">=0.5.12" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "opencv-python", marker = "extra == 'gui'", specifier = ">=4.9" },
-    { name = "opencv-python-headless", marker = "extra == 'demo'", specifier = ">=4.9" },
+    { name = "opencv-python-headless", specifier = ">=4.9" },
     { name = "psutil", specifier = ">=5.9" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pydantic-settings", specifier = ">=2.2" },
@@ -499,10 +492,9 @@ requires-dist = [
     { name = "structlog", specifier = ">=24.1" },
     { name = "torch", specifier = ">=2.6", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchvision", specifier = ">=0.21", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "ultralytics", marker = "extra == 'gui'", specifier = ">=8.4,<9" },
-    { name = "ultralytics-opencv-headless", marker = "extra == 'demo'", specifier = ">=8.4,<9" },
+    { name = "ultralytics-opencv-headless", specifier = ">=8.4,<9" },
 ]
-provides-extras = ["demo", "gui", "web", "dev"]
+provides-extras = ["web", "dev"]
 
 [package.metadata.requires-dev]
 bootstrap = [
@@ -517,6 +509,10 @@ ci = [
     { name = "pip-audit", specifier = ">=2.9" },
     { name = "setuptools", specifier = ">=68" },
     { name = "wheel", specifier = ">=0.46" },
+]
+gui = [
+    { name = "opencv-python", specifier = ">=4.9" },
+    { name = "ultralytics", specifier = ">=8.4,<9" },
 ]
 
 [[package]]

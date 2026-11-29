@@ -1,2 +1,2 @@
 # Compatibilidade com pip; para instalar com versões fixas, veja docs/INSTALL-DEMO.md.
--e .[demo,web]
+-e .[web]
