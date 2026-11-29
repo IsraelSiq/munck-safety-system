@@ -210,7 +210,8 @@ let sseConnected = false;
 let operationActive = null;
 let operationToggleable = false;
 let opBusy = false;
-let acknowledged = false;
+let acknowledgedCritical = false;
+let acknowledgedAttention = false;
 const activeIntrusions = new Map();
 const activeAttentions = new Map();
 const seenEventIds = new Set();
@@ -254,7 +255,8 @@ function connectSSE() {
     setSSEState('connected');
     activeIntrusions.clear();
     activeAttentions.clear();
-    acknowledged = false;
+    acknowledgedCritical = false;
+    acknowledgedAttention = false;
     renderAlerts();
   };
 
@@ -316,7 +318,8 @@ function toggleOperation() {
         if (!operationActive) {
           activeIntrusions.clear();
           activeAttentions.clear();
-          acknowledged = false;
+          acknowledgedCritical = false;
+          acknowledgedAttention = false;
           renderAlerts();
         }
       }
@@ -352,20 +355,23 @@ function renderAlerts() {
     if (item.cam) attentionCams.add(item.cam);
   }
 
+  const hasCritical = activeIntrusions.size > 0 && !acknowledgedCritical;
+  const hasAttention = activeAttentions.size > 0 && !acknowledgedAttention;
+
   document.querySelectorAll('.cam-card').forEach((card) => {
     const camId = card.id.startsWith('cam-') ? card.id.slice(4) : '';
-    const showAlarm = !acknowledged && alarmCams.has(camId);
-    const showAttention = !acknowledged && !showAlarm && attentionCams.has(camId);
+    const showAlarm = hasCritical && alarmCams.has(camId);
+    const showAttention = !showAlarm && hasAttention && attentionCams.has(camId);
     card.classList.toggle('alarm', showAlarm);
     card.classList.toggle('attention', showAttention);
   });
 
-  if (acknowledged || (activeIntrusions.size === 0 && activeAttentions.size === 0)) {
+  if (!hasCritical && !hasAttention) {
     banner.className = 'alarm-banner';
     return;
   }
 
-  if (activeIntrusions.size > 0) {
+  if (hasCritical) {
     const items = Array.from(activeIntrusions.values());
     const latest = items[items.length - 1];
     const extra = items.length > 1 ? ' (+' + (items.length - 1) + ')' : '';
@@ -381,7 +387,11 @@ function renderAlerts() {
 }
 
 function acknowledgeAlerts() {
-  acknowledged = true;
+  if (activeIntrusions.size > 0 && !acknowledgedCritical) {
+    acknowledgedCritical = true;
+  } else if (activeAttentions.size > 0 && !acknowledgedAttention) {
+    acknowledgedAttention = true;
+  }
   renderAlerts();
 }
 
@@ -403,21 +413,21 @@ function handleEvent(ev) {
     activeIntrusions.set(alertKey(cam, zone, track), {
       cam, zone, track, target: formatAlertTarget(track, cam, zone),
     });
-    acknowledged = false;
+    acknowledgedCritical = false;
     renderAlerts();
   } else if (type === 'INTRUSION_END') {
     removeAlert(activeIntrusions, cam, zone, track);
-    if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
+    if (activeIntrusions.size === 0) acknowledgedCritical = false;
     renderAlerts();
   } else if (type === 'ATTENTION_START') {
     activeAttentions.set(alertKey(cam, zone, track), {
       cam, zone, track, target: formatAlertTarget(track, cam, zone),
     });
-    if (activeIntrusions.size === 0) acknowledged = false;
+    acknowledgedAttention = false;
     renderAlerts();
   } else if (type === 'ATTENTION_END') {
     removeAlert(activeAttentions, cam, zone, track);
-    if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
+    if (activeAttentions.size === 0) acknowledgedAttention = false;
     renderAlerts();
   } else if (type === 'OPERATION_START') {
     operationActive = true;
@@ -426,7 +436,8 @@ function handleEvent(ev) {
     operationActive = false;
     activeIntrusions.clear();
     activeAttentions.clear();
-    acknowledged = false;
+    acknowledgedCritical = false;
+    acknowledgedAttention = false;
     renderOperationState();
     renderAlerts();
   }

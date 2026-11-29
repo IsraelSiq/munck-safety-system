@@ -612,6 +612,23 @@ w.handleEvent({
 });
 results.replayEnded = snapshot();
 
+// Reconhecer intrusao nao deve ocultar novo alerta de atencao
+w.handleEvent({
+  id: 910, kind: 'INTRUSION_START', camera_id: 'cam_0',
+  zone_id: 'zona_perigo', track_id: 5, message: 'PERIGO IMINENTE: pessoa #5',
+});
+w.acknowledgeAlerts();
+w.handleEvent({
+  id: 911, kind: 'ATTENTION_START', camera_id: 'cam_0',
+  zone_id: 'zona_atencao', track_id: 6, message: 'Atencao: pessoa #6',
+});
+results.newAttentionAfterAckedIntrusion = snapshot();
+w.handleEvent({
+  id: 912, kind: 'INTRUSION_END', camera_id: 'cam_0',
+  zone_id: 'zona_perigo', track_id: 5, message: 'Perigo encerrado: pessoa #5',
+});
+results.attentionAfterAckedIntrusionEnds = snapshot();
+
 console.log(JSON.stringify(results));
 """
 
@@ -683,3 +700,11 @@ def test_dashboard_dom_state_transitions():
 
     assert "show" not in r["replayEnded"]["bannerClass"]
     assert r["replayEnded"]["intrusions"] == "3"
+
+    assert "show" in r["newAttentionAfterAckedIntrusion"]["bannerClass"]
+    assert "attention" in r["newAttentionAfterAckedIntrusion"]["bannerClass"]
+    assert "Pessoa #6" in r["newAttentionAfterAckedIntrusion"]["bannerMsg"]
+
+    assert "show" in r["attentionAfterAckedIntrusionEnds"]["bannerClass"]
+    assert "attention" in r["attentionAfterAckedIntrusionEnds"]["bannerClass"]
+    assert "Pessoa #6" in r["attentionAfterAckedIntrusionEnds"]["bannerMsg"]
