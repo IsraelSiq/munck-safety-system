@@ -91,7 +91,8 @@ def main(argv=None) -> int:
 
     # --- Persistência e Dashboard ---
     # A pasta é validada (sem link, 0700) antes de o SQLite abrir qualquer arquivo nela.
-    prepare_evidence_dir(cfg.alarm.artifacts_dir)
+    artifacts, _ = prepare_evidence_dir(cfg.alarm.artifacts_dir)
+    cfg.alarm.artifacts_dir = str(artifacts)
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
 
     camera_healths = {

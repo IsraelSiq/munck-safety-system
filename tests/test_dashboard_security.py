@@ -691,3 +691,12 @@ def test_s6_pasta_de_evidencias_com_ponto_ponto_e_aceita(tmp_path, quiet_alarm):
     (tmp_path / "a" / "b").mkdir(parents=True)
     AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path / "a" / "b" / "..")))
     assert ((tmp_path / "a" / "snapshots").stat().st_mode & 0o777) == 0o700
+
+
+def test_s6_pasta_canonica_segue_ponto_ponto_depois_de_link(tmp_path):
+    from munck_safety.alarm import prepare_evidence_dir
+    (tmp_path / "x" / "y").mkdir(parents=True)
+    (tmp_path / "l").symlink_to(tmp_path / "x" / "y", target_is_directory=True)
+    artifacts, snapshots = prepare_evidence_dir(str(tmp_path / "l" / ".."))
+    assert artifacts == (tmp_path / "x").resolve()
+    assert snapshots.is_dir() and not (tmp_path / "snapshots").exists()

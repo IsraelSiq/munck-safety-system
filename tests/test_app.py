@@ -21,7 +21,8 @@ from munck_safety.utils import HealthMonitor
 
 @pytest.fixture(autouse=True)
 def _no_evidence_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app, "prepare_evidence_dir", lambda _: None)
+    monkeypatch.setattr(app, "prepare_evidence_dir",
+                        lambda d: (Path(d), Path(d) / "snapshots"))
 
 
 @pytest.fixture
