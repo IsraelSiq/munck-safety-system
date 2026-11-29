@@ -485,6 +485,39 @@ def test_main_emits_operation_end_on_shutdown_only_when_active(
         assert "OPERATION_END" not in events
 
 
+def test_main_emits_operation_end_if_interrupted_during_startup(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C durante carregamento do modelo ainda emite OPERATION_END e fecha recursos."""
+    events: list[str] = []
+    store = Mock()
+    store.close.side_effect = lambda: events.append("STORE_CLOSE")
+    dashboard = Mock()
+    dashboard.stop.side_effect = lambda: events.append("DASHBOARD_STOP")
+    alarm = Mock()
+    alarm.handle.side_effect = lambda event: (events.append(event.kind.value), len(events))[1]
+
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: poc_config), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: store)
+    monkeypatch.setattr(app, "DashboardServer", lambda *args, **kwargs: dashboard)
+    monkeypatch.setattr(app, "AlarmManager", lambda *args, **kwargs: alarm)
+    monkeypatch.setattr(app, "HealthMonitor", lambda *args, **kwargs: Mock())
+
+    def interrupt_detector(**kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(app, "PersonDetector", interrupt_detector)
+
+    assert app.main(["--config", "unused.json", "--operation-active"]) == 0
+    assert "OPERATION_START" in events
+    assert "OPERATION_END" in events
+    assert events.index("OPERATION_END") < events.index("DASHBOARD_STOP")
+    assert events.index("OPERATION_END") < events.index("STORE_CLOSE")
+
+
 def _scalar(value: float) -> SimpleNamespace:
     """Imita um tensor escalar do ultralytics (`.item()`)."""
     return SimpleNamespace(item=lambda: value)

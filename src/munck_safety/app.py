@@ -130,88 +130,88 @@ def main(argv=None) -> int:
         engine.operation_active = active
         return engine.operation_active
 
-    if cfg.dashboard.enabled:
-        dashboard = DashboardServer(
-            store, cfg.dashboard, cfg.alarm.artifacts_dir,
-            camera_healths=camera_healths, health_cfg=cfg.health,
-            get_operation_active=_get_operation_active,
-            set_operation_active=_set_operation_active,
+    captures: list[CameraCapture] = []
+    try:
+        if cfg.dashboard.enabled:
+            dashboard = DashboardServer(
+                store, cfg.dashboard, cfg.alarm.artifacts_dir,
+                camera_healths=camera_healths, health_cfg=cfg.health,
+                get_operation_active=_get_operation_active,
+                set_operation_active=_set_operation_active,
+            )
+            dashboard.start()
+
+        health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
+        engine.operation_active = args.operation_active
+
+        # --- Detector de pessoas ---
+        detector = PersonDetector(
+            model_path=cfg.detector.model_path,
+            confidence=cfg.detector.confidence_threshold,
+            iou=cfg.detector.iou_threshold,
+            device=cfg.detector.device,
         )
-        dashboard.start()
-
-    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
-    engine.operation_active = args.operation_active
-
-    # --- Detector de pessoas ---
-    detector = PersonDetector(
-        model_path=cfg.detector.model_path,
-        confidence=cfg.detector.confidence_threshold,
-        iou=cfg.detector.iou_threshold,
-        device=cfg.detector.device,
-    )
-    if not detector.available:
-        _alarm_handle_with_sse(SafetyEvent(
-            kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
-            camera_id=None, track_id=None, zone_id=None,
-            message="Modelo de pessoas nao carregado na inicializacao.",
-        ))
-
-    # --- Detector de EPI ---
-    ppe_detector = PPEDetector(
-        model_path=cfg.ppe_detector.model_path,
-        confidence=cfg.ppe_detector.confidence_threshold,
-        device=cfg.ppe_detector.device,
-    ) if cfg.ppe_detector.enabled else None
-
-    # --- Monitor de EPI ---
-    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
-
-    # --- Câmeras ---
-    frame_ready = Event()
-
-    def on_health(h: CameraHealth) -> None:
-        camera_healths[h.camera_id] = h
-        if not h.online:
+        if not detector.available:
             _alarm_handle_with_sse(SafetyEvent(
-                kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
-                camera_id=h.camera_id, track_id=None, zone_id=None,
-                message=f"Stream da camera {h.camera_id} perdido.",
+                kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
+                camera_id=None, track_id=None, zone_id=None,
+                message="Modelo de pessoas nao carregado na inicializacao.",
             ))
 
-    captures: list[CameraCapture] = []
-    for cam_cfg in cfg.cameras:
-        cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
-        captures.append(cap)
+        # --- Detector de EPI ---
+        ppe_detector = PPEDetector(
+            model_path=cfg.ppe_detector.model_path,
+            confidence=cfg.ppe_detector.confidence_threshold,
+            device=cfg.ppe_detector.device,
+        ) if cfg.ppe_detector.enabled else None
 
-    for cap in captures:
-        cap.start()
+        # --- Monitor de EPI ---
+        ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
 
-    _alarm_handle_with_sse(SafetyEvent(
-        kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
-        camera_id=None, track_id=None, zone_id=None,
-        message="Sistema inicializado e monitorando.",
-    ))
+        # --- Câmeras ---
+        frame_ready = Event()
 
-    _running = True
+        def on_health(h: CameraHealth) -> None:
+            camera_healths[h.camera_id] = h
+            if not h.online:
+                _alarm_handle_with_sse(SafetyEvent(
+                    kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
+                    camera_id=h.camera_id, track_id=None, zone_id=None,
+                    message=f"Stream da camera {h.camera_id} perdido.",
+                ))
 
-    def _shutdown(sig: int, frame: object) -> None:
-        nonlocal _running
-        log.info("shutdown_requested", signal=sig)
-        _running = False
+        for cam_cfg in cfg.cameras:
+            cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
+            captures.append(cap)
 
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
+        for cap in captures:
+            cap.start()
 
-    last_health_tick = time.monotonic()
-    last_purge_ts = time.monotonic()
-    PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
+        _alarm_handle_with_sse(SafetyEvent(
+            kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
+            camera_id=None, track_id=None, zone_id=None,
+            message="Sistema inicializado e monitorando.",
+        ))
 
-    # Mapa de zonas por câmera para o EPI monitor
-    cam_to_zones: dict[str, list[str]] = {}
-    for z in cfg.zones:
-        cam_to_zones.setdefault(z.camera_id, []).append(z.zone_id)
+        _running = True
 
-    try:
+        def _shutdown(sig: int, frame: object) -> None:
+            nonlocal _running
+            log.info("shutdown_requested", signal=sig)
+            _running = False
+
+        signal.signal(signal.SIGINT, _shutdown)
+        signal.signal(signal.SIGTERM, _shutdown)
+
+        last_health_tick = time.monotonic()
+        last_purge_ts = time.monotonic()
+        PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
+
+        # Mapa de zonas por câmera para o EPI monitor
+        cam_to_zones: dict[str, list[str]] = {}
+        for z in cfg.zones:
+            cam_to_zones.setdefault(z.camera_id, []).append(z.zone_id)
+
         while _running:
             frame_ready.clear()
             processed_frame = False
@@ -282,6 +282,8 @@ def main(argv=None) -> int:
             if not processed_frame:
                 frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
 
+    except KeyboardInterrupt:
+        log.info("shutdown_requested", signal="KeyboardInterrupt")
     finally:
         log.info("shutting_down")
         for cap in captures:
