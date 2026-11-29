@@ -195,20 +195,22 @@ mesmas posições. [Inicialização e parada][startup], [regra inativa][operatio
   aplicado na partida, antes de o dashboard escutar, e depois a cada hora: apaga
   eventos do SQLite (com `secure_delete` e checkpoint do WAL), os
   `snapshot_*.jpg` vencidos de `snapshots/` (inclusive órfãos e os que versões
-  anteriores gravavam na raiz, movidos para `snapshots/` na partida) e as linhas
+  anteriores gravavam na raiz, movidos para `snapshots/` na partida; em colisão de
+  nome, o antigo entra como `snapshot_legacyN_*` e vence pelo próprio mtime) e as linhas
   vencidas de `events.jsonl`. Links não são seguidos e falhas de descarte são
   registradas só com o nome do arquivo e o tipo do erro.
 - **Encerramento da rodada:**
   1. Pare o app com Ctrl+C e espere `system_stopped`; o encerramento trunca o
      WAL. Confirme que `pgrep -f munck_safety.app` não retorna nada.
   2. Confirme que não restam `events.db-wal` nem `events.db-shm` em `$DEMO/*/`;
-     se existirem, há processo com o banco aberto.
+     se existirem, há processo com o banco aberto ou houve parada anormal:
+     confira o processo antes de apagar.
   3. Apague a pasta da rodada: `rm -rf -- "$DEMO"` (banco, sidecars, JPGs e
      JSONL).
   4. Apague os `events.csv` baixados e qualquer captura, cópia ou gravação feita
      durante a demonstração.
-  5. O clipe passado em `--source` nunca é tocado pela limpeza do app: mantenha
-     ou apague conforme a autorização de uso.
+  5. Guarde o clipe passado em `--source` fora de `$DEMO`; a limpeza do app
+     nunca o toca. Mantenha ou apague conforme a autorização de uso.
 
 ## Verificação na main
 
