@@ -86,10 +86,15 @@ Confirme no dashboard ou no log que `INTRUSION_END` foi emitido **antes** de
 interromper o processo; se o vídeo terminar antes disso, a rodada não
 demonstrou o encerramento da intrusão.
 
-Ao chegar ao fim de um arquivo, a thread de captura registra `video_finished`
-e termina, mas o loop principal do app permanece ativo. Após confirmar os
-eventos esperados (ou registrar a rodada como incompleta), pressione `Ctrl+C`
-para encerrar o processo.
+Para um arquivo de vídeo local, a captura entrega todos os frames decodificados
+em ordem, sem descartá-los quando a fila enche. Nesse caso, a leitura espera
+espaço na fila em vez de seguir o FPS do vídeo em tempo real. Webcam e RTSP
+continuam descartando o frame mais antigo quando a fila enche.
+
+Ao chegar ao fim do arquivo, a thread de captura registra `video_finished`
+e termina, mas o loop principal do app ainda pode ter frames na fila para
+processar e permanece ativo. Após confirmar os eventos esperados (ou registrar
+a rodada como incompleta), pressione `Ctrl+C` para encerrar o processo.
 
 ### Negativo: pessoa fora da zona, operação ativa
 
