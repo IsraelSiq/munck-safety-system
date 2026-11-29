@@ -22,7 +22,9 @@ por dois polígonos aparece no dashboard integrado de `munck_safety.app` →
    fora de N2, e dentro de N2. Use um enquadramento que mostre a pessoa de corpo
    inteiro nas três posições.
 2. Copie `config/1camera_two_zones.json` para `config/poc-demo-local.json`; na
-   cópia, mude `dashboard.host` para `127.0.0.1` e mantenha a porta `8080`.
+   cópia, mude `dashboard.host` para `127.0.0.1`, mantenha a porta `8080` e
+   defina `dashboard.allow_operation_toggle` como `true`. O controle só
+   aparece quando habilitado explicitamente.
    Ajuste os polígonos ao enquadramento, mantendo N2 dentro de N1 e os IDs
    `zona_atencao` e `zona_perigo`. O critério é o centro inferior da caixa da
    pessoa dentro do polígono, não qualquer sobreposição com a caixa.
@@ -137,8 +139,8 @@ do cartão desaparecem. Ambos os eventos mantêm
 `camera_id: cam_0` e o mesmo ID de rastreamento se o rastreador o conservar.
 Não há novos snapshots; o anterior continua acessível. O contador não é de
 ocupação atual e não volta a zero. Não clique em **Reconhecer** nesta
-sequência: o botão só oculta a faixa e os destaques, sem encerrar os eventos
-ou desativar a operação.
+sequência: ele oculta a faixa e os destaques do nível exibido, podendo revelar
+o outro nível, sem encerrar os eventos ou desativar a operação.
 Para repetir uma entrada, respeite o cooldown de 10 s por pessoa/zona após o
 último início. [Configuração][cfg], [entrada][entry], [saída][exit],
 [faixa][banner], [cliente][client], [snapshot][alarm].
@@ -148,11 +150,13 @@ Para repetir uma entrada, respeite o cooldown de 10 s por pessoa/zona após o
 **Diga:** “Vou desativar a regra pelo dashboard, sem parar o vídeo. A pessoa
 continua sendo detectada, mas não gera alerta de zona.”
 
-**Faça e mostre:** clique em **Desativar operação**. Sem recarregar,
-confirme **Operação inativa**, o botão **Ativar operação** e
+**Faça e mostre:** clique em **Desativar operação** e aceite a confirmação.
+Sem recarregar, mostre **Operação inativa (alertas pausados)**, o botão
+**Ativar operação** e
 `OPERATION_END` / `INFO` no log, SSE e API (`camera_id`, `track_id`
 e `zone_id` nulos; mensagem `Operacao encerrada.`; sem snapshot).
-O botão usa `POST /api/operation` com `{"active":false}` e a resposta
+O botão usa `POST /api/operation` com `{"active":false}` e o token de
+controle da página, na mesma origem. A resposta
 traz `{"operation_active":false}`; o mesmo estado aparece em
 `GET /api/summary`. Se ainda houvesse alertas ativos, a faixa e as bordas
 de alerta sumiriam e o motor emitiria os `ATTENTION_END` /
@@ -175,9 +179,11 @@ mesmos IDs nulos, sem snapshot). [Controle no dashboard][toggle],
   `id`, `ts` (UTC), `kind`, `severity`, `camera_id`, `track_id`,
   `zone_id` e `message`, **sem** `snapshot`. Na conexão, até 200 registros
   persistidos chegam com `is_replay: true`; eles alimentam o log, mas não
-  reconstroem faixas nem bordas de alerta. Conecte antes da entrada para
-  ver as transições ao vivo. [Publicação][publish], [transporte e replay][sse],
-  [eventos na tela][client].
+  reconstroem faixas nem bordas por si só. Ao abrir ou reconectar, a tela
+  sincroniza os alertas atuais por `/api/summary` (`active_alerts`).
+  Conecte antes da entrada para ver as transições ao vivo.
+  [Publicação][publish], [transporte e replay][sse], [eventos na tela][client],
+  [sincronização][sync].
 - `GET /api/events` lista os mesmos tipos em `items`, com `id` e
   `snapshot` (nome de arquivo ou `null`), sem `is_replay`. Use a API e abra
   o JPEG para comprovar a evidência: não há link de snapshot no dashboard.
@@ -232,7 +238,7 @@ mesmos IDs nulos, sem snapshot). [Controle no dashboard][toggle],
 
 ## Verificação da Fase 3
 
-Base: [PR #34][phase3], SHA `54500d1272312855aa3e227296b7912fb9b7cd49`.
+Base: [PR #34][phase3], SHA `048337d47475c3a91ba643cc6818f1caf9588746`.
 
 **Ensaio executado:** aplicação e modelo `yolo11n.pt` reais, em CPU, sem mocks
 ou injeção de eventos. Como não havia webcam no ambiente, a única fonte foi
@@ -244,7 +250,7 @@ a validar vídeo de campo, webcam física ou áudio.
 | Passo | Observado no ensaio |
 | --- | --- |
 | Fora, ativa | SSE conectado, operação ativa e `cam_0` saudável no navegador; nenhum evento de zona na API. |
-| N1 | SSE ao vivo + API: `ATTENTION_START` / `WARNING`, ID 1. Faixa e borda âmbar, contador 0. |
+| N1 | SSE ao vivo + API: `ATTENTION_START` / `WARNING`, ID 1. Faixa e borda âmbar, contador 0. A faixa ativa voltou ao recarregar o dashboard. |
 | N2 | SSE ao vivo + API: `INTRUSION_START` / `CRITICAL`, mesmo ID. Faixa e borda vermelhas; snapshot retornou HTTP 200 e `image/jpeg`. |
 | Saída | `INTRUSION_END` voltou a faixa para âmbar, depois `ATTENTION_END` a removeu; contador continuou em 1. |
 | Inativa e reativada | Os dois botões responderam HTTP 200, sem reinício; `OPERATION_END` e `OPERATION_START` chegaram pelo SSE. Com operação inativa, a caixa apareceu em N2 sem novo evento de zona. |
@@ -255,35 +261,36 @@ O ensaio não mediu separadamente a contagem de frames, o cooldown,
 de MP4; esses comportamentos foram conferidos no código.
 
 [cfg]: ../config/1camera_two_zones.json#L20-L87
-[geo]: ../src/munck_safety/rules/engine.py#L267-L269
+[geo]: ../src/munck_safety/rules/engine.py#L292-L294
 [foot]: ../src/munck_safety/models.py#L69-L97
-[startup]: ../src/munck_safety/app.py#L55-L192
+[startup]: ../src/munck_safety/app.py#L55-L200
 [detector]: ../src/munck_safety/detector/person_detector.py#L67-L116
-[mjpeg]: ../src/munck_safety/app.py#L313-L337
-[client]: ../src/munck_safety/dashboard/server.py#L383-L439
-[routes]: ../src/munck_safety/dashboard/server.py#L718-L768
-[capture]: ../src/munck_safety/camera/capture.py#L77-L137
+[mjpeg]: ../src/munck_safety/app.py#L325-L349
+[client]: ../src/munck_safety/dashboard/server.py#L408-L461
+[routes]: ../src/munck_safety/dashboard/server.py#L796-L848
+[capture]: ../src/munck_safety/camera/capture.py#L78-L138
 [generator]: ../scripts/generate_test_videos.py#L7-L56
-[operation]: ../src/munck_safety/rules/engine.py#L71-L150
+[operation]: ../src/munck_safety/rules/engine.py#L104-L175
 [health]: ../src/munck_safety/utils/health.py#L45-L95
-[entry]: ../src/munck_safety/rules/engine.py#L152-L193
-[exit]: ../src/munck_safety/rules/engine.py#L195-L231
-[banner]: ../src/munck_safety/dashboard/server.py#L337-L381
-[styles]: ../src/munck_safety/dashboard/server.py#L87-L107
+[entry]: ../src/munck_safety/rules/engine.py#L177-L218
+[exit]: ../src/munck_safety/rules/engine.py#L220-L256
+[banner]: ../src/munck_safety/dashboard/server.py#L355-L406
+[styles]: ../src/munck_safety/dashboard/server.py#L87-L108
 [alarm]: ../src/munck_safety/alarm/manager.py#L28-L36
 [jpeg]: ../src/munck_safety/alarm/manager.py#L179-L196
-[loop]: ../src/munck_safety/app.py#L214-L245
+[loop]: ../src/munck_safety/app.py#L221-L251
 [publish]: ../src/munck_safety/app.py#L108-L121
-[sse]: ../src/munck_safety/dashboard/server.py#L889-L929
+[sse]: ../src/munck_safety/dashboard/server.py#L1003-L1046
 [store]: ../src/munck_safety/dashboard/store.py#L124-L170
-[stop]: ../src/munck_safety/app.py#L285-L292
-[toggle]: ../src/munck_safety/dashboard/server.py#L275-L324
-[api-toggle]: ../src/munck_safety/dashboard/server.py#L776-L824
-[clear]: ../src/munck_safety/rules/engine.py#L233-L264
-[connection]: ../src/munck_safety/dashboard/server.py#L225-L273
-[camera]: ../src/munck_safety/dashboard/server.py#L469-L514
-[camera-state]: ../src/munck_safety/dashboard/server.py#L850-L863
-[stream-lost]: ../src/munck_safety/app.py#L172-L179
-[sse-stop]: ../src/munck_safety/dashboard/server.py#L1066-L1078
-[snapshot-route]: ../src/munck_safety/dashboard/server.py#L938-L958
+[stop]: ../src/munck_safety/app.py#L293-L312
+[toggle]: ../src/munck_safety/dashboard/server.py#L280-L342
+[api-toggle]: ../src/munck_safety/dashboard/server.py#L856-L938
+[clear]: ../src/munck_safety/rules/engine.py#L258-L289
+[connection]: ../src/munck_safety/dashboard/server.py#L229-L278
+[camera]: ../src/munck_safety/dashboard/server.py#L463-L537
+[camera-state]: ../src/munck_safety/dashboard/server.py#L964-L978
+[stream-lost]: ../src/munck_safety/app.py#L182-L189
+[sse-stop]: ../src/munck_safety/dashboard/server.py#L1218-L1244
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1055-L1075
+[sync]: ../src/munck_safety/dashboard/server.py#L560-L619
 [phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
