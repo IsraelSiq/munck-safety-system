@@ -591,6 +591,27 @@ results.camOfflineNoFrame = {
 esInstance.onerror();
 results.sseDisconnected = snapshot();
 
+// Replay ao reconectar: reconstroi intrusao ativa e limpa alertas ja encerrados
+esInstance.onopen();
+w.handleEvent({
+  id: 901, is_replay: true, kind: 'INTRUSION_START',
+  camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
+  message: 'PERIGO IMINENTE: pessoa #9',
+});
+results.replayActive = snapshot();
+esInstance.onopen();
+w.handleEvent({
+  id: 901, is_replay: true, kind: 'INTRUSION_START',
+  camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
+  message: 'PERIGO IMINENTE: pessoa #9',
+});
+w.handleEvent({
+  id: 902, is_replay: true, kind: 'INTRUSION_END',
+  camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
+  message: 'Perigo encerrado: pessoa #9',
+});
+results.replayEnded = snapshot();
+
 console.log(JSON.stringify(results));
 """
 
@@ -654,3 +675,11 @@ def test_dashboard_dom_state_transitions():
 
     assert "SSE desconectado" in r["sseDisconnected"]["connText"]
     assert r["sseDisconnected"]["sseShow"] is True
+
+    assert "show" in r["replayActive"]["bannerClass"]
+    assert "critical" in r["replayActive"]["bannerClass"]
+    assert "Pessoa #9" in r["replayActive"]["bannerMsg"]
+    assert r["replayActive"]["intrusions"] == "3"
+
+    assert "show" not in r["replayEnded"]["bannerClass"]
+    assert r["replayEnded"]["intrusions"] == "3"

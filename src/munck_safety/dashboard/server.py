@@ -213,6 +213,7 @@ let opBusy = false;
 let acknowledged = false;
 const activeIntrusions = new Map();
 const activeAttentions = new Map();
+const seenEventIds = new Set();
 
 function alertKey(cam, zone, track) {
   return String(cam) + '|' + String(zone) + '|' + String(track);
@@ -251,6 +252,10 @@ function connectSSE() {
 
   eventSource.onopen = () => {
     setSSEState('connected');
+    activeIntrusions.clear();
+    activeAttentions.clear();
+    acknowledged = false;
+    renderAlerts();
   };
 
   eventSource.onerror = () => {
@@ -382,60 +387,51 @@ function acknowledgeAlerts() {
 
 function handleEvent(ev) {
   const type = ev.kind || ev.event_type || '';
-  const isReplay = ev.is_replay === true;
   const cam = ev.camera_id || '';
   const zone = ev.zone_id || ev.zone || '';
   const track = ev.track_id != null ? ev.track_id : '';
   const msg = ev.message || '';
   const ts = (ev.ts || ev.timestamp || new Date().toISOString()).replace('T', ' ').slice(0, 19);
+  const alreadySeen = ev.id != null && seenEventIds.has(ev.id);
+  if (ev.id != null) seenEventIds.add(ev.id);
 
   if (type === 'INTRUSION_START') {
-    intrusions++;
-    document.getElementById('s-intrusions').textContent = intrusions;
-    if (!isReplay) {
-      activeIntrusions.set(alertKey(cam, zone, track), {
-        cam, zone, track, target: formatAlertTarget(track, cam, zone),
-      });
-      acknowledged = false;
-      renderAlerts();
+    if (!alreadySeen) {
+      intrusions++;
+      document.getElementById('s-intrusions').textContent = intrusions;
     }
+    activeIntrusions.set(alertKey(cam, zone, track), {
+      cam, zone, track, target: formatAlertTarget(track, cam, zone),
+    });
+    acknowledged = false;
+    renderAlerts();
   } else if (type === 'INTRUSION_END') {
-    if (!isReplay) {
-      removeAlert(activeIntrusions, cam, zone, track);
-      if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
-      renderAlerts();
-    }
+    removeAlert(activeIntrusions, cam, zone, track);
+    if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
+    renderAlerts();
   } else if (type === 'ATTENTION_START') {
-    if (!isReplay) {
-      activeAttentions.set(alertKey(cam, zone, track), {
-        cam, zone, track, target: formatAlertTarget(track, cam, zone),
-      });
-      if (activeIntrusions.size === 0) acknowledged = false;
-      renderAlerts();
-    }
+    activeAttentions.set(alertKey(cam, zone, track), {
+      cam, zone, track, target: formatAlertTarget(track, cam, zone),
+    });
+    if (activeIntrusions.size === 0) acknowledged = false;
+    renderAlerts();
   } else if (type === 'ATTENTION_END') {
-    if (!isReplay) {
-      removeAlert(activeAttentions, cam, zone, track);
-      if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
-      renderAlerts();
-    }
+    removeAlert(activeAttentions, cam, zone, track);
+    if (activeIntrusions.size === 0 && activeAttentions.size === 0) acknowledged = false;
+    renderAlerts();
   } else if (type === 'OPERATION_START') {
-    if (!isReplay) {
-      operationActive = true;
-      renderOperationState();
-    }
+    operationActive = true;
+    renderOperationState();
   } else if (type === 'OPERATION_END') {
-    if (!isReplay) {
-      operationActive = false;
-      activeIntrusions.clear();
-      activeAttentions.clear();
-      acknowledged = false;
-      renderOperationState();
-      renderAlerts();
-    }
+    operationActive = false;
+    activeIntrusions.clear();
+    activeAttentions.clear();
+    acknowledged = false;
+    renderOperationState();
+    renderAlerts();
   }
 
-  addLog(ts, type, msg, cam, track);
+  if (!alreadySeen) addLog(ts, type, msg, cam, track);
 }
 
 function updateCamera(camId, {online, has_frame}) {
