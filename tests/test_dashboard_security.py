@@ -427,3 +427,9 @@ def test_s6_jsonl_truncado_no_meio_de_utf8_nao_quebra_o_purge(tmp_path, quiet_al
     )
     alarm.purge_older_than(time.time())
     assert (artifacts / "events.jsonl").read_text(encoding="utf-8") == current
+
+
+@pytest.mark.parametrize("days", [0, -1])
+def test_s6_retencao_menor_que_um_dia_e_rejeitada(days):
+    with pytest.raises(ValidationError, match="retention_days"):
+        DashboardConfig(retention_days=days)

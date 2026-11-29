@@ -103,7 +103,7 @@ class DashboardConfig(BaseModel):
     enabled: bool = True
     host: str = "127.0.0.1"
     port: int = 8080
-    retention_days: int = 30                  # retenção de eventos, snapshots e JSONL
+    retention_days: int = Field(30, ge=1)     # retenção de eventos, snapshots e JSONL
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
 
