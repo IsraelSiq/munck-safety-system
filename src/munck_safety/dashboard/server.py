@@ -258,15 +258,15 @@ class SSEBroker:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._clients: list[queue.Queue] = []
+        self._clients: list[queue.Queue[tuple[int | None, bytes]]] = []
 
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=100)
+    def subscribe(self) -> queue.Queue[tuple[int | None, bytes]]:
+        q: queue.Queue[tuple[int | None, bytes]] = queue.Queue(maxsize=100)
         with self._lock:
             self._clients.append(q)
         return q
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def unsubscribe(self, q: queue.Queue[tuple[int | None, bytes]]) -> None:
         with self._lock:
             try:
                 self._clients.remove(q)
@@ -275,7 +275,7 @@ class SSEBroker:
 
     def publish(self, event_dict: dict) -> None:
         data = json.dumps(event_dict, ensure_ascii=False, default=str)
-        msg = f"event: event\ndata: {data}\n\n"
+        msg = (event_dict.get("id"), f"event: event\ndata: {data}\n\n".encode())
         with self._lock:
             dead = []
             for q in self._clients:
@@ -287,7 +287,7 @@ class SSEBroker:
                 self._clients.remove(q)
 
     def ping(self) -> None:
-        msg = "event: ping\ndata: {}\n\n"
+        msg = (None, b"event: ping\ndata: {}\n\n")
         with self._lock:
             for q in self._clients:
                 try:
@@ -396,27 +396,28 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
-        # Replay de histórico
-        try:
-            recent = self.store.query(page=1, page_size=200)
-            for item in reversed(recent.get("items", [])):
-                item["is_replay"] = True
-                data = json.dumps(item, ensure_ascii=False, default=str)
-                self.wfile.write(f"event: event\ndata: {data}\n\n".encode())
-            self.wfile.flush()
-        except Exception:
-            pass
-
         q = sse_broker.subscribe()
         try:
+            try:
+                recent = self.store.query(page=1, page_size=200).get("items", [])
+            except Exception:
+                recent = []
+
+            replayed_ids = set()
+            for item in reversed(recent):
+                item = {**item, "is_replay": True}
+                data = json.dumps(item, ensure_ascii=False, default=str)
+                self.wfile.write(f"event: event\ndata: {data}\n\n".encode())
+                replayed_ids.add(item["id"])
+            self.wfile.flush()
+
             while True:
                 try:
-                    msg = q.get(timeout=15.0)
-                    self.wfile.write(msg.encode())
-                    self.wfile.flush()
+                    event_id, msg = q.get(timeout=15.0)
                 except queue.Empty:
-                    # Heartbeat
-                    self.wfile.write(b"event: ping\ndata: {}\n\n")
+                    event_id, msg = None, b"event: ping\ndata: {}\n\n"
+                if event_id not in replayed_ids:
+                    self.wfile.write(msg)
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass

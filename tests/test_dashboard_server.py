@@ -1,7 +1,9 @@
 """Testes do DashboardServer: path traversal, paginacao e shutdown."""
 from __future__ import annotations
 
+import json
 import socket
+import threading
 import urllib.error
 import urllib.request
 
@@ -13,6 +15,7 @@ from structlog.testing import capture_logs
 from munck_safety.alarm import AlarmManager
 from munck_safety.config import AlarmConfig, DashboardConfig
 from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.dashboard import server as dashboard_server
 from munck_safety.models import EventKind, SafetyEvent, Severity
 
 
@@ -129,6 +132,75 @@ class TestPaginacao:
         data = json.loads(resp.read())
         assert data["page"] >= 1
         assert data["page_size"] >= 1
+
+
+def test_sse_replay_to_live_handoff(running_server, monkeypatch):
+    server, cfg, store = running_server
+    broker = dashboard_server.SSEBroker()
+    monkeypatch.setattr(dashboard_server, "sse_broker", broker)
+    query = store.query
+    subscribe = broker.subscribe
+    replay_read = threading.Event()
+    resume_replay = threading.Event()
+    subscribed = threading.Event()
+
+    def publish(message):
+        event = SafetyEvent(
+            kind=EventKind.INTRUSION_START,
+            severity=Severity.CRITICAL,
+            camera_id="cam_a",
+            track_id=1,
+            zone_id="z1",
+            message=message,
+        )
+        event_id = store.save(event)
+        server.push_event({"id": event_id, "kind": event.kind.value, "message": message})
+
+    def pause_replay(**kwargs):
+        publish("overlap")
+        result = query(**kwargs)
+        replay_read.set()
+        if not resume_replay.wait(timeout=5):
+            raise TimeoutError("replay did not resume")
+        return result
+
+    def track_subscribe():
+        client = subscribe()
+        subscribed.set()
+        return client
+
+    monkeypatch.setattr(store, "query", pause_replay)
+    monkeypatch.setattr(broker, "subscribe", track_subscribe)
+    publish("before")
+
+    with _get(cfg, "/events/stream") as stream:
+        try:
+            assert replay_read.wait(timeout=5)
+            publish("in-gap")
+        finally:
+            resume_replay.set()
+
+        def read_event():
+            for line in stream:
+                if not line.startswith(b"data: "):
+                    continue
+                data = json.loads(line[6:])
+                if data:
+                    return data
+            pytest.fail("SSE stream closed before the next event")
+
+        events = [read_event(), read_event()]
+        assert subscribed.wait(timeout=5)
+        publish("after")
+        while events[-1]["message"] != "after":
+            events.append(read_event())
+
+    assert [(data["message"], data.get("is_replay", False)) for data in events] == [
+        ("before", True),
+        ("overlap", True),
+        ("in-gap", False),
+        ("after", False),
+    ]
 
 
 class TestShutdown:

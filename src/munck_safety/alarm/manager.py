@@ -37,7 +37,7 @@ class AlarmManager:
         self._log_path = self._artifacts / "events.jsonl"
         self._sound_backend = self._init_sound()
 
-    def handle(self, event: SafetyEvent) -> None:
+    def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)
         snapshot_path: str | None = None
 
@@ -52,9 +52,10 @@ class AlarmManager:
             snapshot_path = self._save_snapshot(event)
         if self._store is not None:
             try:
-                self._store.save(event, snapshot_path)
+                return self._store.save(event, snapshot_path)
             except Exception as exc:
                 log.warning("store_save_error", error=str(exc))
+        return None
 
     def _play_alarm(self) -> None:
         if self._sound_backend == "pygame":

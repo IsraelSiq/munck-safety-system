@@ -62,6 +62,7 @@ def test_main_wires_evidence_dir_to_components(
     store = Mock()
     dashboard = Mock()
     alarm = Mock()
+    alarm.handle.return_value = 42
 
     monkeypatch.setattr(
         app.Config, "from_file", classmethod(lambda cls, _: poc_config), raising=True
@@ -101,3 +102,4 @@ def test_main_wires_evidence_dir_to_components(
         "dashboard_artifacts": normalized_dir,
         "alarm_artifacts": normalized_dir,
     }
+    assert dashboard.push_event.call_args.args[0]["id"] == 42
