@@ -34,6 +34,12 @@ _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
 SNAPSHOT_DIRNAME = "snapshots"
 SNAPSHOT_NAME_RE = re.compile(r"snapshot_[A-Za-z0-9_-]+\.jpg")
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+_DIR_FD_PURGE = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and os.unlink in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+)
 
 
 class AlarmManager:
@@ -178,15 +184,29 @@ class AlarmManager:
             log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
 
     def _purge_snapshots(self, cutoff_ts: float) -> int:
+        if not _DIR_FD_PURGE:
+            # Sem dir_fd (ex.: Windows): recusa a raiz redirecionada e remove por caminho.
+            if self._snapshots.is_symlink():
+                log.warning("snapshot_purge_failed", error="SymlinkRoot")
+                return 0
+            return self._purge_snapshot_entries(
+                self._snapshots, lambda n: os.unlink(self._snapshots / n), cutoff_ts)
         # O descritor com O_NOFOLLOW confina listagem e unlink à pasta real snapshots/.
         try:
             dir_fd = os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError as exc:
             log.warning("snapshot_purge_failed", error=type(exc).__name__)
             return 0
+        try:
+            return self._purge_snapshot_entries(
+                dir_fd, lambda n: os.unlink(n, dir_fd=dir_fd), cutoff_ts)
+        finally:
+            os.close(dir_fd)
+
+    def _purge_snapshot_entries(self, target, unlink, cutoff_ts: float) -> int:
         removed = 0
         try:
-            with os.scandir(dir_fd) as entries:
+            with os.scandir(target) as entries:
                 for entry in entries:
                     if not (
                         SNAPSHOT_NAME_RE.fullmatch(entry.name)
@@ -195,15 +215,13 @@ class AlarmManager:
                         continue
                     try:
                         if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
-                            os.unlink(entry.name, dir_fd=dir_fd)
+                            unlink(entry.name)
                             removed += 1
                     except OSError as exc:
                         log.warning("snapshot_purge_failed", file=entry.name,
                                     error=type(exc).__name__)
         except OSError as exc:
             log.warning("snapshot_purge_failed", error=type(exc).__name__)
-        finally:
-            os.close(dir_fd)
         return removed
 
     def _purge_event_log(self, cutoff_ts: float) -> int:

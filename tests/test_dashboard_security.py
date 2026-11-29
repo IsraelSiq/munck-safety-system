@@ -590,3 +590,23 @@ def test_s6_leituras_ignoram_eventos_vencidos_antes_do_purge(tmp_path):
     assert [r["message"] for r in summary["recent"]] == ["atual"]
     assert "MARCADOR_VENCIDO" not in store.export_csv()
     assert not store.has_snapshot("snapshot_old_cam_a_INTRUSION_START.jpg")
+
+
+def test_s6_purge_sem_dir_fd_remove_vencido_e_recusa_raiz_link(tmp_path, quiet_alarm, monkeypatch):
+    monkeypatch.setattr("munck_safety.alarm.manager._DIR_FD_PURGE", False)
+    artifacts = tmp_path / "artifacts"
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    snaps = artifacts / "snapshots"
+    old, new = snaps / "snapshot_old_cam_a_X.jpg", snaps / "snapshot_new_cam_a_X.jpg"
+    old.write_bytes(b"\xff\xd8\xff")
+    new.write_bytes(b"\xff\xd8\xff")
+    _backdate(old, 0)
+    alarm.purge_older_than(time.time() - 3600)
+    assert not old.exists() and new.exists()
+
+    moved = tmp_path / "moved"
+    snaps.rename(moved)
+    snaps.symlink_to(moved, target_is_directory=True)
+    _backdate(moved / new.name, 0)
+    alarm.purge_older_than(time.time())
+    assert (moved / new.name).exists()
