@@ -415,3 +415,15 @@ def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monk
 
 def test_s1_dashboard_desativado_nao_valida_host():
     assert DashboardConfig(enabled=False, host="0.0.0.0").enabled is False
+
+
+def test_s6_jsonl_truncado_no_meio_de_utf8_nao_quebra_o_purge(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    current = json.dumps({"ts": "2999-01-01T00:00:00+00:00", "message": "atual"}) + "\n"
+    (artifacts / "events.jsonl").write_bytes(
+        b'{"ts": "2000-01-01T00:00:00+00:00", "message": "Intrus\xc3\n'
+        + current.encode()
+    )
+    alarm.purge_older_than(time.time())
+    assert (artifacts / "events.jsonl").read_text(encoding="utf-8") == current

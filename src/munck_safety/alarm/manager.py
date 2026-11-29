@@ -181,7 +181,7 @@ class AlarmManager:
                 return 0
             kept: list[str] = []
             removed = 0
-            with self._log_path.open(encoding="utf-8") as f:
+            with self._log_path.open(encoding="utf-8", errors="replace") as f:
                 for line in f:
                     if _record_ts(line) >= cutoff_ts:
                         kept.append(line)
