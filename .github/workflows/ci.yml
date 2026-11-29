@@ -1,0 +1,59 @@
+name: Python CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Python 3.12 checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          version: '0.13.10'
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.12 --extra web --extra dev --group ci --no-install-project
+      - name: Build and install wheel
+        run: |
+          .venv/bin/python -m build --wheel --no-isolation
+          .venv/bin/python -m pip install --no-deps dist/*.whl
+          .venv/bin/python -m pip check
+          .venv/bin/python -I -c 'import cv2, munck_safety.app, ultralytics; assert cv2.currentUIFramework() == ""'
+          .venv/bin/munck-safety --help
+      - name: Validate demo config and setup script
+        run: |
+          bash -n scripts/setup_demo.sh
+          .venv/bin/python -I - <<'PY'
+          from munck_safety.config import Config
+
+          config = Config.from_file("config/demo.json")
+          assert config.dashboard.enabled and config.dashboard.host == "127.0.0.1"
+          assert len(config.cameras) == 1 and config.cameras[0].source.endswith(".mp4")
+          assert config.detector.device == "cpu" and not config.ppe_detector.enabled
+          PY
+      - name: pytest
+        run: .venv/bin/python -m pytest tests -q
+      - name: Ruff (informational)
+        # Make blocking once existing lint findings are fixed.
+        continue-on-error: true
+        run: .venv/bin/ruff check .
+      - name: Audit locked dependencies
+        run: |
+          # PyPI lists advisories under the public release, not the CPU wheel's local version.
+          .venv/bin/python -m pip list --format=freeze --exclude munck-safety-system |
+            sed -E 's/^(torch(vision)?==[0-9.]+)\+cpu$/\1/' > "$RUNNER_TEMP/requirements-audit.txt"
+          .venv/bin/pip-audit --strict --no-deps --disable-pip -r "$RUNNER_TEMP/requirements-audit.txt"

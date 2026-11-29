@@ -1,0 +1,52 @@
+{
+  "cameras": [
+    {
+      "camera_id": "cam_demo",
+      "source": "videos/People-counting-compressed.mp4",
+      "width": 1280,
+      "height": 720,
+      "fps": 50
+    }
+  ],
+  "zones": [
+    {
+      "zone_id": "demo_atencao",
+      "camera_id": "cam_demo",
+      "label": "Demonstração: atenção",
+      "level": "attention",
+      "points": [
+        {"x": 0.05, "y": 0.30},
+        {"x": 0.95, "y": 0.30},
+        {"x": 0.95, "y": 0.98},
+        {"x": 0.05, "y": 0.98}
+      ]
+    },
+    {
+      "zone_id": "demo_perigo",
+      "camera_id": "cam_demo",
+      "label": "Demonstração: perigo",
+      "level": "critical",
+      "points": [
+        {"x": 0.30, "y": 0.50},
+        {"x": 0.70, "y": 0.50},
+        {"x": 0.70, "y": 0.98},
+        {"x": 0.30, "y": 0.98}
+      ]
+    }
+  ],
+  "detector": {
+    "model_path": "videos/yolo11n.pt",
+    "device": "cpu"
+  },
+  "alarm": {
+    "artifacts_dir": "artifacts/demo",
+    "save_snapshots": false
+  },
+  "ppe_detector": {"enabled": false},
+  "dashboard": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8080,
+    "db_path": "artifacts/demo/events.db"
+  }
+}
