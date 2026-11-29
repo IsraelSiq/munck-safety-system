@@ -575,3 +575,18 @@ def test_s6_pastas_e_banco_privados(tmp_path, quiet_alarm):
     assert (artifacts.stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "snapshots").stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "events.db").stat().st_mode & 0o777) == 0o600
+
+
+def test_s6_leituras_ignoram_eventos_vencidos_antes_do_purge(tmp_path):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=1)
+    store.save(_event(message="MARCADOR_VENCIDO", timestamp=time.time() - 3 * 86400),
+               snapshot_path="snapshot_old_cam_a_INTRUSION_START.jpg")
+    store.save(_event(message="atual"))
+
+    page = store.query()
+    assert page["total"] == 1 and page["items"][0]["message"] == "atual"
+    summary = store.summary()
+    assert summary["by_kind"] == {"INTRUSION_START": 1}
+    assert [r["message"] for r in summary["recent"]] == ["atual"]
+    assert "MARCADOR_VENCIDO" not in store.export_csv()
+    assert not store.has_snapshot("snapshot_old_cam_a_INTRUSION_START.jpg")

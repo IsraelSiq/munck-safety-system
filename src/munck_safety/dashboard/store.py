@@ -91,7 +91,7 @@ class EventStore:
 
     def purge_old(self) -> int:
         """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
-        cutoff = time.time() - self._retention_days * 86400
+        cutoff = self._cutoff()
         with self._conn() as conn:
             conn.execute("PRAGMA secure_delete=ON")
             cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
@@ -169,22 +169,26 @@ class EventStore:
         """True se algum evento registrado referencia este snapshot."""
         with self._ro_conn() as conn:
             row = conn.execute(
-                "SELECT 1 FROM events WHERE snapshot = ? LIMIT 1", (name,)
+                "SELECT 1 FROM events WHERE snapshot = ? AND ts >= ? LIMIT 1",
+                (name, self._cutoff()),
             ).fetchone()
         return row is not None
 
     def summary(self) -> dict:
         """Contagens agrupadas por kind e severity para o dashboard."""
+        cutoff = (self._cutoff(),)
         with self._ro_conn() as conn:
             by_kind = conn.execute(
-                "SELECT kind, COUNT(*) FROM events GROUP BY kind"
+                "SELECT kind, COUNT(*) FROM events WHERE ts >= ? GROUP BY kind", cutoff
             ).fetchall()
             by_severity = conn.execute(
-                "SELECT severity, COUNT(*) FROM events GROUP BY severity"
+                "SELECT severity, COUNT(*) FROM events WHERE ts >= ? GROUP BY severity",
+                cutoff,
             ).fetchall()
             recent = conn.execute(
                 """SELECT id, ts_iso, kind, severity, camera_id, zone_id, message
-                   FROM events ORDER BY ts DESC LIMIT 10"""
+                   FROM events WHERE ts >= ? ORDER BY ts DESC LIMIT 10""",
+                cutoff,
             ).fetchall()
         return {
             "by_kind": dict(by_kind),
@@ -222,12 +226,15 @@ class EventStore:
     # Helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
+    def _cutoff(self) -> float:
+        return time.time() - self._retention_days * 86400
+
     def _build_where(
-        kind, severity, camera_id, zone_id, since_ts, until_ts
+        self, kind, severity, camera_id, zone_id, since_ts, until_ts
     ) -> tuple[str, list]:
-        clauses = []
-        params: list = []
+        # Leituras nunca expõem eventos vencidos, mesmo antes de o purge rodar.
+        clauses = ["ts >= ?"]
+        params: list = [self._cutoff()]
         if kind:
             clauses.append("kind = ?")
             params.append(kind)
@@ -246,8 +253,7 @@ class EventStore:
         if until_ts is not None:
             clauses.append("ts <= ?")
             params.append(until_ts)
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        return where, params
+        return " WHERE " + " AND ".join(clauses), params
 
     def _init_db(self) -> None:
         with self._conn() as conn:
