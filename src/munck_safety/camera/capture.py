@@ -95,7 +95,7 @@ class CameraCapture:
                 self._mark_offline()
                 self._wait_reconnect()
 
-    def _capture_loop(self, cap: cv2.VideoCapture, *, finite_file: bool) -> bool:
+    def _capture_loop(self, cap: cv2.VideoCapture, *, finite_file: bool = False) -> bool:
         """Le frames ate falhar/parar. Retorna True se foi fim de arquivo."""
         failures = 0
         while not self._stop_event.is_set():
@@ -120,6 +120,8 @@ class CameraCapture:
                         self._queue.put(f, timeout=0.1)
                     except queue.Full:
                         continue
+                    if self._frame_ready is not None:
+                        self._frame_ready.set()
                     break
                 continue
             if self._queue.full():
