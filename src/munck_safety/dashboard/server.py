@@ -571,12 +571,20 @@ function syncActiveAlerts(alerts) {
       nextAttentions.set(alertKey(cam, zone, track), entry);
     }
   }
+  let hasNewIntrusion = false;
+  for (const k of nextIntrusions.keys()) {
+    if (!activeIntrusions.has(k)) hasNewIntrusion = true;
+  }
+  let hasNewAttention = false;
+  for (const k of nextAttentions.keys()) {
+    if (!activeAttentions.has(k)) hasNewAttention = true;
+  }
   activeIntrusions.clear();
   for (const [k, v] of nextIntrusions.entries()) activeIntrusions.set(k, v);
   activeAttentions.clear();
   for (const [k, v] of nextAttentions.entries()) activeAttentions.set(k, v);
-  if (activeIntrusions.size === 0) acknowledgedCritical = false;
-  if (activeAttentions.size === 0) acknowledgedAttention = false;
+  if (activeIntrusions.size === 0 || hasNewIntrusion) acknowledgedCritical = false;
+  if (activeAttentions.size === 0 || hasNewAttention) acknowledgedAttention = false;
   renderAlerts();
 }
 
