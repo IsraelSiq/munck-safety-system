@@ -75,5 +75,7 @@ O extra `web` é para o servidor legado Flask, não para o dashboard da demo.
 
 O check **Python CI / Python 3.12 checks** testa com pytest e importa o wheel
 instalado, verifica a configuração local e audita as dependências travadas do
-perfil de CI com pip-audit. O Ruff é informativo enquanto o projeto resolve as
-violações existentes.
+perfil de CI com pip-audit. Somente para consultar os avisos do PyPI, a auditoria
+usa a versão pública de PyTorch/torchvision (sem o sufixo `+cpu`); a instalação
+continua usando os wheels CPU do lock. O Ruff é informativo enquanto o projeto
+resolve as violações existentes.
