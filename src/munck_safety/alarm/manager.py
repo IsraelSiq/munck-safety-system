@@ -112,7 +112,9 @@ class AlarmManager:
             cam = event.camera_id or "unknown"
             name = f"snapshot_{ts}_{cam}_{event.kind.value}.jpg"
             path = self._artifacts / name
-            cv2.imwrite(str(path), event.frame)
+            if not cv2.imwrite(str(path), event.frame):
+                log.warning("snapshot_error", path=str(path), error="cv2.imwrite returned False")
+                return None
             log.info("snapshot_saved", path=str(path))
             return name
         except Exception as exc:
