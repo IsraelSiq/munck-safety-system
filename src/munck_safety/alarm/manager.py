@@ -45,9 +45,25 @@ class AlarmManager:
         self._artifacts = Path(cfg.artifacts_dir)
         self._snapshots = self._artifacts / SNAPSHOT_DIRNAME
         self._snapshots.mkdir(parents=True, exist_ok=True)
+        self._adopt_legacy_snapshots()
         self._log_path = self._artifacts / "events.jsonl"
         self._log_lock = threading.Lock()
         self._sound_backend = self._init_sound()
+
+    def _adopt_legacy_snapshots(self) -> None:
+        """Move para snapshots/ os JPGs que versões anteriores gravavam na raiz."""
+        with os.scandir(self._artifacts) as entries:
+            for entry in entries:
+                if not (
+                    SNAPSHOT_NAME_RE.fullmatch(entry.name)
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    continue
+                try:
+                    os.replace(entry.path, self._snapshots / entry.name)
+                except OSError as exc:
+                    log.warning("snapshot_migration_failed", file=entry.name,
+                                error=type(exc).__name__)
 
     def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)

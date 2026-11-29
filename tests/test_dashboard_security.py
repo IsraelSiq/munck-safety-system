@@ -433,3 +433,21 @@ def test_s6_jsonl_truncado_no_meio_de_utf8_nao_quebra_o_purge(tmp_path, quiet_al
 def test_s6_retencao_menor_que_um_dia_e_rejeitada(days):
     with pytest.raises(ValidationError, match="retention_days"):
         DashboardConfig(retention_days=days)
+
+
+def test_s2_s6_snapshot_legado_na_raiz_e_migrado(dashboard, quiet_alarm):
+    _, cfg, store, _, artifacts = dashboard
+    name = "snapshot_20260101T000000000000_cam_a_INTRUSION_START.jpg"
+    (artifacts / name).write_bytes(b"\xff\xd8\xfflegado")
+    _backdate(artifacts / name, time.time() - 10 * 86400)
+    (artifacts / "snapshot_link_legado.jpg").symlink_to(artifacts / "events.db")
+    store.save(_event(), snapshot_path=name)
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+
+    assert not (artifacts / name).exists()
+    assert (artifacts / "snapshot_link_legado.jpg").is_symlink()
+    resp, body = _request(cfg, f"/snapshots/{name}")
+    assert resp.status == 200 and body == b"\xff\xd8\xfflegado"
+    alarm.purge_older_than(time.time() - 7 * 86400)
+    assert not (artifacts / "snapshots" / name).exists()
