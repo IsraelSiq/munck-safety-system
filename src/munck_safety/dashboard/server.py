@@ -21,16 +21,21 @@ from __future__ import annotations
 import json
 import mimetypes
 import queue
+import select
+import socket
 import threading
 import time
 import urllib.parse
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
-from munck_safety.config import DashboardConfig
+from munck_safety.config import DashboardConfig, HealthConfig
 from munck_safety.dashboard.store import EventStore
 from munck_safety.logging_cfg import get_logger
+from munck_safety.models import CameraHealth
 
 log = get_logger(__name__)
 
@@ -57,7 +62,7 @@ _HTML = r"""<!DOCTYPE html>
   .cam-card.alarm{border-color:#ef4444;box-shadow:0 0 12px #ef444480}
   .cam-card h3{padding:.4rem .8rem;font-size:.75rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}
   .cam-card img{width:100%;display:block;background:#0f172a;min-height:180px;object-fit:contain}
-  .cam-card .cam-status{padding:.3rem .8rem;font-size:.7rem;color:#64748b}
+  .cam-card .cam-status{padding:.3rem .8rem;font-size:.7rem}
   .summary{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.75rem;padding:0 2rem 1rem}
   .card{background:#1e293b;border-radius:.5rem;padding:1rem;border-left:4px solid #3b82f6}
   .card h3{font-size:.7rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}
@@ -108,7 +113,6 @@ _HTML = r"""<!DOCTYPE html>
 const MAX_LOG = 200;
 let intrusions = 0;
 let alarmTimeout = null;
-let cameras = new Set();
 let startTime = Date.now();
 let eventSource = null;
 
@@ -156,15 +160,31 @@ function handleEvent(ev) {
   addLog(ts, type, msg, cam, track);
 }
 
-function addCamera(camId) {
-  const div = document.createElement('div');
-  div.className = 'cam-card';
-  div.id = 'cam-' + camId;
-  div.innerHTML = '<h3>' + camId + '</h3>' +
-    '<img src="/camera/' + camId + '/stream" onerror="this.style.opacity=\'0.3\'" ' +
-    'onload="this.style.opacity=\'1\'" alt="' + camId + '">' +
-    '<div class="cam-status" id="cam-status-' + camId + '">Aguardando frames…</div>';
-  document.getElementById('cameras').appendChild(div);
+function updateCamera(camId, {online, has_frame}) {
+  let card = document.getElementById('cam-' + camId);
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'cam-card';
+    card.id = 'cam-' + camId;
+    const title = document.createElement('h3');
+    title.textContent = camId;
+    const status = document.createElement('div');
+    status.className = 'cam-status';
+    card.append(title, status);
+    document.getElementById('cameras').appendChild(card);
+  }
+
+  const status = card.querySelector('.cam-status');
+  if (has_frame && !card.querySelector('img')) {
+    const img = document.createElement('img');
+    img.alt = camId;
+    img.src = '/camera/' + encodeURIComponent(camId) + '/stream';
+    card.insertBefore(img, status);
+  }
+  status.className = 'cam-status ' + (online ? 'ok' : 'warn');
+  status.textContent = online
+    ? (has_frame ? 'Ao vivo' : 'Online — aguardando imagem')
+    : (has_frame ? 'Offline — última imagem recebida' : 'Offline — sem imagem recebida');
 }
 
 function addLog(ts, type, msg, cam, track) {
@@ -203,13 +223,8 @@ function updateStats() {
     const i = d.by_kind && d.by_kind['INTRUSION_START'];
     if (i !== undefined) document.getElementById('s-intrusions').textContent = i;
     document.getElementById('status').textContent = 'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
-    // Descobre câmeras com frames disponíveis
-    if (d.cameras) {
-      d.cameras.forEach(c => {
-        if (!cameras.has(c)) { cameras.add(c); addCamera(c); }
-      });
-      document.getElementById('s-cameras').textContent = cameras.size;
-    }
+    d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
+    document.getElementById('s-cameras').textContent = d.cameras_online;
   }).catch(() => {});
 }
 
@@ -225,30 +240,68 @@ updateStats(); // chama imediatamente — descobre câmeras e stats iniciais
 # Estado compartilhado de frames (thread-safe)
 # ---------------------------------------------------------------------------
 
+MJPEG_IDLE_TIMEOUT = 1.0
+MJPEG_PART_HEADERS = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+
+
 class FrameStore:
     """Armazena o último frame JPEG de cada câmera para MJPEG streaming."""
 
     def __init__(self):
-        self._lock = threading.Lock()
-        self._frames: dict[str, bytes] = {}
+        self._changed = threading.Condition()
+        self._frames: dict[str, tuple[int, bytes]] = {}
+        self._viewers: set[socket.socket] = set()
+        self._closed = False
 
     def put(self, camera_id: str, jpeg_bytes: bytes) -> None:
-        with self._lock:
-            self._frames[camera_id] = jpeg_bytes
+        with self._changed:
+            version = self._frames.get(camera_id, (0, b""))[0] + 1
+            self._frames[camera_id] = (version, jpeg_bytes)
+            self._changed.notify_all()
+
+    def wait_for_frame(self, camera_id: str, version: int) -> tuple[int, bytes] | None:
+        def ready() -> bool:
+            return self._closed or self._frames.get(camera_id, (0, b""))[0] > version
+
+        with self._changed:
+            if self._changed.wait_for(ready, timeout=MJPEG_IDLE_TIMEOUT) and not self._closed:
+                return self._frames[camera_id]
+            return None
+
+    @property
+    def closed(self) -> bool:
+        with self._changed:
+            return self._closed
+
+    @contextmanager
+    def viewer(self, connection: socket.socket) -> Iterator[None]:
+        with self._changed:
+            if self._closed:
+                raise OSError("MJPEG stream closed")
+            self._viewers.add(connection)
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._viewers.discard(connection)
+
+    def close(self) -> None:
+        with self._changed:
+            self._closed = True
+            self._changed.notify_all()
+            viewers = tuple(self._viewers)
+        for connection in viewers:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
 
     def get(self, camera_id: str) -> bytes | None:
-        with self._lock:
-            return self._frames.get(camera_id)
+        with self._changed:
+            entry = self._frames.get(camera_id)
+            return entry[1] if entry is not None else None
 
     def cameras(self) -> list[str]:
-        with self._lock:
+        with self._changed:
             return list(self._frames.keys())
-
-
-# Singleton global — o app.py importa e usa diretamente
-frame_store = FrameStore()
-
-
 # ---------------------------------------------------------------------------
 # SSE — lista de filas de clientes
 # ---------------------------------------------------------------------------
@@ -258,15 +311,15 @@ class SSEBroker:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._clients: list[queue.Queue] = []
+        self._clients: list[queue.Queue[tuple[int | None, bytes]]] = []
 
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=100)
+    def subscribe(self) -> queue.Queue[tuple[int | None, bytes]]:
+        q: queue.Queue[tuple[int | None, bytes]] = queue.Queue(maxsize=100)
         with self._lock:
             self._clients.append(q)
         return q
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def unsubscribe(self, q: queue.Queue[tuple[int | None, bytes]]) -> None:
         with self._lock:
             try:
                 self._clients.remove(q)
@@ -275,7 +328,7 @@ class SSEBroker:
 
     def publish(self, event_dict: dict) -> None:
         data = json.dumps(event_dict, ensure_ascii=False, default=str)
-        msg = f"event: event\ndata: {data}\n\n"
+        msg = (event_dict.get("id"), f"event: event\ndata: {data}\n\n".encode())
         with self._lock:
             dead = []
             for q in self._clients:
@@ -287,7 +340,7 @@ class SSEBroker:
                 self._clients.remove(q)
 
     def ping(self) -> None:
-        msg = "event: ping\ndata: {}\n\n"
+        msg = (None, b"event: ping\ndata: {}\n\n")
         with self._lock:
             for q in self._clients:
                 try:
@@ -311,6 +364,9 @@ class _Handler(BaseHTTPRequestHandler):
     store: EventStore
     cfg: DashboardConfig
     artifacts_dir: Path
+    frames: FrameStore
+    camera_healths: Mapping[str, CameraHealth]
+    health_cfg: HealthConfig
 
     def log_message(self, fmt: str, *args: object) -> None:
         pass  # Suprime logs do stdlib para não poluir o structlog
@@ -325,8 +381,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_html(_HTML)
             elif path == "/api/summary":
                 data = self.store.summary()
-                # Adiciona lista de cameras conhecidas
-                data["cameras"] = frame_store.cameras()
+                camera_status = self._camera_status()
+                data["cameras"] = list(camera_status)
+                data["camera_status"] = camera_status
+                data["cameras_online"] = sum(cam["online"] for cam in camera_status.values())
                 self._send_json(data)
             elif path == "/api/events":
                 result = self.store.query(
@@ -352,7 +410,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # /camera/<camera_id>/stream  →  MJPEG
                 parts = path.strip("/").split("/")
                 if len(parts) == 3:
-                    self._stream_mjpeg(parts[1])
+                    self._stream_mjpeg(urllib.parse.unquote(parts[1]))
                 else:
                     self._send(404, b"Not found", "text/plain")
             elif path == "/events/stream":
@@ -366,26 +424,44 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _camera_status(self) -> dict[str, dict[str, bool]]:
+        now = time.monotonic()
+        camera_status = {}
+        for camera_id, health in self.camera_healths.items():
+            last_frame_ts = health.last_frame_ts
+            camera_status[camera_id] = {
+                "online": (
+                    health.online
+                    and last_frame_ts > 0
+                    and now - last_frame_ts <= self.health_cfg.camera_timeout_s
+                ),
+                "has_frame": self.frames.get(camera_id) is not None,
+            }
+        return camera_status
+
     def _stream_mjpeg(self, camera_id: str) -> None:
-        """Gera stream MJPEG a partir do frame_store."""
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.end_headers()
-        try:
-            while True:
-                jpeg = frame_store.get(camera_id)
-                if jpeg is not None:
-                    self.wfile.write(
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n" +
-                        jpeg + b"\r\n"
-                    )
-                    self.wfile.flush()
-                time.sleep(0.05)  # ~20fps máx
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        """Envia apenas novas versões do frame mais recente."""
+        self.close_connection = True
+        with suppress(OSError), self.frames.viewer(self.connection):
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            version = 0
+            while not self.frames.closed:
+                frame = self.frames.wait_for_frame(camera_id, version)
+                if frame is None:
+                    readable, _, _ = select.select([self.connection], [], [], 0)
+                    if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                        break
+                    continue
+                if version == 0:
+                    self.wfile.write(MJPEG_PART_HEADERS)
+                version, jpeg = frame
+                # O Chromium exibe o frame ao receber os cabeçalhos da próxima parte.
+                self.wfile.write(jpeg + b"\r\n" + MJPEG_PART_HEADERS)
 
     def _stream_sse(self) -> None:
         """Envia eventos em tempo real via Server-Sent Events."""
@@ -396,27 +472,28 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
-        # Replay de histórico
-        try:
-            recent = self.store.query(page=1, page_size=200)
-            for item in reversed(recent.get("items", [])):
-                item["is_replay"] = True
-                data = json.dumps(item, ensure_ascii=False, default=str)
-                self.wfile.write(f"event: event\ndata: {data}\n\n".encode())
-            self.wfile.flush()
-        except Exception:
-            pass
-
         q = sse_broker.subscribe()
         try:
+            try:
+                recent = self.store.query(page=1, page_size=200).get("items", [])
+            except Exception:
+                recent = []
+
+            replayed_ids = set()
+            for item in reversed(recent):
+                item = {**item, "is_replay": True}
+                data = json.dumps(item, ensure_ascii=False, default=str)
+                self.wfile.write(f"event: event\ndata: {data}\n\n".encode())
+                replayed_ids.add(item["id"])
+            self.wfile.flush()
+
             while True:
                 try:
-                    msg = q.get(timeout=15.0)
-                    self.wfile.write(msg.encode())
-                    self.wfile.flush()
+                    event_id, msg = q.get(timeout=15.0)
                 except queue.Empty:
-                    # Heartbeat
-                    self.wfile.write(b"event: ping\ndata: {}\n\n")
+                    event_id, msg = None, b"event: ping\ndata: {}\n\n"
+                if event_id not in replayed_ids:
+                    self.wfile.write(msg)
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -483,21 +560,30 @@ class DashboardServer:
         store: EventStore,
         cfg: DashboardConfig,
         artifacts_dir: str = "artifacts",
+        *,
+        camera_healths: Mapping[str, CameraHealth] | None = None,
+        health_cfg: HealthConfig | None = None,
     ) -> None:
         self._store = store
         self._cfg = cfg
         self._artifacts = Path(artifacts_dir)
+        self._frames = FrameStore()
+        self._camera_healths = camera_healths if camera_healths is not None else {}
+        self._health_cfg = health_cfg if health_cfg is not None else HealthConfig()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._ping_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        handler = _Handler
-        handler.store = self._store
-        handler.cfg = self._cfg
-        handler.artifacts_dir = self._artifacts
+        class Handler(_Handler):
+            store = self._store
+            cfg = self._cfg
+            artifacts_dir = self._artifacts
+            frames = self._frames
+            camera_healths = self._camera_healths
+            health_cfg = self._health_cfg
 
-        self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), handler)
+        self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(
             target=self._server.serve_forever,
@@ -528,13 +614,15 @@ class DashboardServer:
 
     def push_frame(self, camera_id: str, jpeg_bytes: bytes) -> None:
         """Atualiza o frame JPEG de uma câmera para MJPEG streaming."""
-        frame_store.put(camera_id, jpeg_bytes)
+        self._frames.put(camera_id, jpeg_bytes)
 
     def stop(self) -> None:
         if self._server:
+            self._frames.close()
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+            self._frames = FrameStore()
         if self._thread:
             self._thread.join(timeout=5.0)
             self._thread = None
