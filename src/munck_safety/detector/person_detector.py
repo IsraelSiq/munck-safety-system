@@ -7,7 +7,6 @@ Nunca toma decisões de segurança.
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 import numpy as np
 
@@ -39,13 +38,14 @@ class PersonDetector:
         self._cls = person_class_id
         self._model_path = model_path
         self._model = self._load_model(model_path)
-        self._models: dict[str, object] = {}
+        self._models: dict[str, object | None] = {}
 
     @property
     def available(self) -> bool:
-        return self._model is not None
+        """Indica se o modelo inicial e todos os modelos tentados estão disponíveis."""
+        return self._model is not None and all(model is not None for model in self._models.values())
 
-    def _model_for(self, camera_id: str) -> Optional[object]:
+    def _model_for(self, camera_id: str) -> object | None:
         """Retorna a instância dedicada do modelo para a câmera."""
         if self._model is None:
             return None
@@ -53,9 +53,10 @@ class PersonDetector:
             if not self._models:
                 self._models[camera_id] = self._model
             else:
-                self._models[camera_id] = (
-                    self._load_model(self._model_path) or self._model
-                )
+                model = self._load_model(self._model_path)
+                self._models[camera_id] = model
+                if model is None:
+                    log.error("model_unavailable", camera_id=camera_id)
         return self._models[camera_id]
 
     def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection]:
@@ -67,7 +68,8 @@ class PersonDetector:
         """
         model = self._model_for(camera_id)
         if model is None:
-            log.error("model_unavailable", camera_id=camera_id)
+            if self._model is None:
+                log.error("model_unavailable", camera_id=camera_id)
             return []
         try:
             return self._run(model, frame, camera_id)
@@ -112,7 +114,7 @@ class PersonDetector:
                 ))
         return detections
 
-    def _load_model(self, model_path: str) -> Optional[object]:
+    def _load_model(self, model_path: str) -> object | None:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)
