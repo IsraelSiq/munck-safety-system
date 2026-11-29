@@ -18,7 +18,9 @@ bash scripts/setup_demo.sh
 SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/demo.json --operation-active
 ```
 
-O script cria/sincroniza `.venv` a partir de `uv.lock` e verifica os arquivos
+O script cria/sincroniza `.venv` a partir de `uv.lock`, incluindo o pip
+(mínimo 26.2.0) e as ferramentas de build. O uv faz a instalação inicial sem
+usar o pip do sistema. O script executa `pip check` e verifica os arquivos
 baixados contra `scripts/demo-assets.txt`. Se um arquivo existente falhar na
 verificação, remova-o e repita a instalação. Para um teste sem cache de pacotes,
 use `UV_NO_CACHE=1 bash scripts/setup_demo.sh` em um clone novo.
@@ -52,10 +54,10 @@ sistema (no Ubuntu, inclua `libgl1` e `libxcb-cursor0`). Não combine os extras
 `demo` e `gui`: OpenCV e Ultralytics fornecem os mesmos módulos nos dois perfis.
 
 ```bash
-UV_PROJECT_ENVIRONMENT=artifacts/gui-venv uv sync --locked --python 3.12 --extra gui --no-dev
+UV_PROJECT_ENVIRONMENT=artifacts/gui-venv uv sync --locked --python 3.12 --extra gui --group bootstrap --no-dev --no-build-isolation-package munck-safety-system
 mkdir -p artifacts/demo
 artifacts/gui-venv/bin/python scripts/calibrate_zone.py --source videos/People-counting-compressed.mp4 --camera-id cam_demo --output artifacts/demo/zones.json
-artifacts/gui-venv/bin/munck-safety --config config/demo.json --show-preview --operation-active
+SDL_AUDIODRIVER=dummy artifacts/gui-venv/bin/munck-safety --config config/demo.json --show-preview --operation-active
 ```
 
 Use o clipe baixado no passo anterior. Para gravar a calibração, marque no
@@ -65,17 +67,20 @@ configuração da demo.
 ## Dependências e CI
 
 `pyproject.toml` contém as faixas e `uv.lock` fixa as resoluções e hashes dos
-dois perfis para Linux x86_64/Python 3.12. Atualize o lock com a mesma versão do
-uv. O perfil `demo` usa a distribuição oficial
+dois perfis para Linux x86_64/Python 3.12. O pacote declara suporte apenas à
+série 3.12. Atualize o lock com a mesma versão do uv. O perfil `demo` usa a distribuição oficial
 `ultralytics-opencv-headless`, que depende de `opencv-python-headless`; o
 perfil `gui` usa `ultralytics` e `opencv-python`. O lock usa wheels de CPU do
 índice do PyTorch. `requirements.txt` é apenas uma entrada de compatibilidade
 para pip (instala os extras `demo` e `web`, **sem** o lock nem o índice CPU).
 O extra `web` é para o servidor legado Flask, não para o dashboard da demo.
+Para uma instalação manual com pip sem o legado, use `pip install -e '.[demo]'`;
+`pip install -e .` sozinho não seleciona OpenCV nem Ultralytics.
 
 O check **Python CI / Python 3.12 checks** testa com pytest e importa o wheel
-instalado, verifica a configuração local e audita as dependências travadas do
-perfil de CI com pip-audit. Somente para consultar os avisos do PyPI, a auditoria
+instalado, verifica a configuração local e audita com pip-audit as versões
+instaladas do lock, incluindo pip, setuptools, wheel e build. Somente para
+consultar os avisos do PyPI, a auditoria
 usa a versão pública de PyTorch/torchvision (sem o sufixo `+cpu`); a instalação
 continua usando os wheels CPU do lock. O Ruff é informativo enquanto o projeto
 resolve as violações existentes.

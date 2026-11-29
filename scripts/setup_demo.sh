@@ -3,7 +3,9 @@ set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-uv sync --locked --python 3.12 --extra demo --no-dev --no-editable
+uv sync --locked --python 3.12 --extra demo --group bootstrap --no-dev --no-editable \
+    --no-build-isolation-package munck-safety-system
+.venv/bin/python -m pip check
 
 mkdir -p videos
 temp_asset=

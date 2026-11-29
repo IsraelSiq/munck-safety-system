@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.2.1"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "munck-safety-system"
 version = "0.2.0"
 description = "Sistema auxiliar de sinalizacao de seguranca para operacoes com guindaste (Munck)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12,<3.13"
 dependencies = [
   "numpy>=1.26",
   "shapely>=2.0",
@@ -42,10 +42,15 @@ dev = [
 ]
 
 [dependency-groups]
-ci = [
+bootstrap = [
   "build>=1.2",
-  "pip-audit>=2.9",
+  "pip>=26.2.0",
   "setuptools>=68",
+  "wheel>=0.46",
+]
+ci = [
+  {include-group = "bootstrap"},
+  "pip-audit>=2.9",
 ]
 
 [project.scripts]
@@ -55,7 +60,7 @@ munck-safety = "munck_safety.app:main"
 where = ["src"]
 
 [tool.uv]
-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 conflicts = [[{ extra = "demo" }, { extra = "gui" }]]
 
 [tool.uv.sources]
