@@ -107,21 +107,24 @@ class DashboardConfig(BaseModel):
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
 
-    @field_validator("host")
-    @classmethod
-    def _loopback_only(cls, v: str) -> str:
-        # O dashboard não tem autenticação nem TLS: só pode escutar em loopback.
-        if v == "localhost":
-            return v
-        try:
-            if ipaddress.IPv4Address(v).is_loopback:
-                return v
-        except ValueError:
-            pass
-        raise ValueError(
-            f"dashboard.host '{v}' não é loopback. O dashboard não tem "
-            "autenticação nem TLS; use 127.0.0.1 ou localhost."
-        )
+    @model_validator(mode="after")
+    def _loopback_only(self) -> DashboardConfig:
+        # O dashboard não tem autenticação nem TLS: ativo, só pode escutar em loopback.
+        if self.enabled and not _is_loopback(self.host):
+            raise ValueError(
+                f"dashboard.host '{self.host}' não é loopback. O dashboard não tem "
+                "autenticação nem TLS; use 127.0.0.1 ou localhost."
+            )
+        return self
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.IPv4Address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _duplicates(ids: list[str]) -> list[str]:

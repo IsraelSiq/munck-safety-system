@@ -411,3 +411,7 @@ def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monk
     assert failure == {"event": "snapshot_purge_failed", "log_level": "warning",
                        "file": snap.name, "error": "PermissionError"}
     assert str(artifacts) not in json.dumps(logs)
+
+
+def test_s1_dashboard_desativado_nao_valida_host():
+    assert DashboardConfig(enabled=False, host="0.0.0.0").enabled is False
