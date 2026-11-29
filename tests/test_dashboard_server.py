@@ -17,6 +17,7 @@ from munck_safety.alarm import AlarmManager
 from munck_safety.config import AlarmConfig, DashboardConfig, HealthConfig
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.dashboard import server as dashboard_server
+from munck_safety.dashboard.server import _Handler
 from munck_safety.models import CameraHealth, EventKind, SafetyEvent, Severity
 
 
@@ -43,9 +44,9 @@ def running_server(tmp_path):
         server.stop()
 
 
-def _get(cfg: DashboardConfig, path: str):
+def _get(cfg: DashboardConfig, path: str, *, timeout: float = 5):
     url = f"http://{cfg.host}:{cfg.port}{path}"
-    return urllib.request.urlopen(url, timeout=5)
+    return urllib.request.urlopen(url, timeout=timeout)
 
 
 @pytest.fixture
@@ -269,3 +270,97 @@ class TestShutdown:
             assert _get(cfg, "/api/summary").status == 200
         finally:
             second.stop()
+
+
+def _read_mjpeg_headers(response) -> None:
+    assert response.readline() == b"--frame\r\n"
+    assert response.readline() == b"Content-Type: image/jpeg\r\n"
+    assert response.readline() == b"\r\n"
+
+
+def _read_mjpeg_frame(response, jpeg: bytes) -> None:
+    assert response.read(len(jpeg)) == jpeg
+    assert response.readline() == b"\r\n"
+    _read_mjpeg_headers(response)
+
+
+class TestMjpeg:
+    def test_sends_each_new_frame_once_to_each_client(self, running_server):
+        server, cfg, _ = running_server
+        server.push_frame("live", b"first")
+        with (
+            _get(cfg, "/camera/live/stream", timeout=0.5) as first,
+            _get(cfg, "/camera/live/stream", timeout=0.5) as second,
+        ):
+            for response in (first, second):
+                _read_mjpeg_headers(response)
+                _read_mjpeg_frame(response, b"first")
+
+            for jpeg in (b"second", b"second", b"third"):
+                server.push_frame("live", jpeg)
+                for response in (first, second):
+                    _read_mjpeg_frame(response, jpeg)
+
+            for response in (first, second):
+                with pytest.raises(TimeoutError):
+                    response.read(1)
+
+    def test_slow_reader_stays_connected(self, running_server, monkeypatch):
+        server, cfg, _ = running_server
+        setup = _Handler.setup
+        stream = _Handler._stream_mjpeg
+        exited = threading.Event()
+
+        def setup_with_small_send_buffer(handler):
+            setup(handler)
+            handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+
+        def tracked_stream(handler, camera_id):
+            try:
+                stream(handler, camera_id)
+            finally:
+                exited.set()
+
+        monkeypatch.setattr(_Handler, "setup", setup_with_small_send_buffer)
+        monkeypatch.setattr(_Handler, "_stream_mjpeg", tracked_stream)
+        jpeg = b"x" * (2 * 1024 * 1024)
+        with _get(cfg, "/camera/slow/stream", timeout=5) as response:
+            server.push_frame("slow", jpeg)
+            _read_mjpeg_headers(response)
+            time.sleep(1.25)
+            _read_mjpeg_frame(response, jpeg)
+            server.push_frame("slow", b"next")
+            _read_mjpeg_frame(response, b"next")
+            server.push_frame("slow", jpeg)
+            assert response.read(1) == b"x"
+            server.stop()
+            assert exited.wait(0.5)
+
+    @pytest.mark.parametrize("jpeg", [b"last", None])
+    def test_idle_disconnect_exits_handler(self, running_server, monkeypatch, jpeg):
+        server, cfg, _ = running_server
+        exited = threading.Event()
+        stream = _Handler._stream_mjpeg
+
+        def tracked_stream(handler, camera_id):
+            try:
+                stream(handler, camera_id)
+            finally:
+                exited.set()
+
+        monkeypatch.setattr(_Handler, "_stream_mjpeg", tracked_stream)
+        path = "/camera/no-first-frame/stream"
+        if jpeg is not None:
+            server.push_frame("idle", jpeg)
+            path = "/camera/idle/stream"
+        with _get(cfg, path, timeout=0.5) as response:
+            if jpeg is not None:
+                _read_mjpeg_headers(response)
+                _read_mjpeg_frame(response, jpeg)
+        assert exited.wait(1.5)
+
+    def test_stop_closes_stream_waiting_for_first_frame(self, running_server):
+        server, cfg, _ = running_server
+        with _get(cfg, "/camera/no-frame/stream", timeout=1) as response:
+            server.stop()
+            assert response.read() == b""
