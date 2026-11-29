@@ -1,0 +1,413 @@
+"""Critérios de aceite da revisão de segurança do dashboard: S1, S2, S3, S4 e S6."""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from structlog.testing import capture_logs
+
+from munck_safety.alarm import AlarmManager
+from munck_safety.camera.capture import CameraCapture
+from munck_safety.config import (
+    AlarmConfig,
+    CameraConfig,
+    Config,
+    DashboardConfig,
+)
+from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.dashboard.server import _HTML
+from munck_safety.models import EventKind, SafetyEvent, Severity
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _event(camera_id: str = "cam_a", **kw) -> SafetyEvent:
+    return SafetyEvent(
+        kind=EventKind.INTRUSION_START, severity=Severity.CRITICAL,
+        camera_id=camera_id, track_id=1, zone_id="z1", message="Intrusão",
+        frame=np.zeros((4, 4, 3), dtype=np.uint8), **kw,
+    )
+
+
+@pytest.fixture
+def quiet_alarm(monkeypatch):
+    monkeypatch.setattr(AlarmManager, "_init_sound", lambda self: "beep")
+    monkeypatch.setattr(AlarmManager, "_play_alarm", lambda self: None)
+
+
+@pytest.fixture
+def dashboard(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    store = EventStore(str(artifacts / "events.db"), retention_days=7)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    cfg = DashboardConfig(port=_free_port())
+    server = DashboardServer(store, cfg, str(artifacts))
+    server.start()
+    try:
+        yield server, cfg, store, alarm, artifacts
+    finally:
+        server.stop()
+
+
+def _request(cfg: DashboardConfig, path: str, host: str | None = None):
+    conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=5)
+    headers = {"Host": host} if host is not None else {}
+    conn.request("GET", path, headers=headers)
+    resp = conn.getresponse()
+    body = resp.read() if path not in ("/events/stream",) else b""
+    conn.close()
+    return resp, body
+
+
+# --- S1: dashboard só em loopback --------------------------------------------
+
+def test_s1_default_e_configs_versionadas_sao_loopback():
+    assert DashboardConfig().host == "127.0.0.1"
+    for path in sorted((REPO / "config").glob("*.json")):
+        assert Config.from_file(path).dashboard.host == "127.0.0.1", path.name
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.0.10", "::", "example.com", ""])
+def test_s1_bind_fora_de_loopback_e_rejeitado(host):
+    with pytest.raises(ValidationError, match="não é loopback"):
+        DashboardConfig(host=host)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_s1_bind_loopback_aceito(host):
+    assert DashboardConfig(host=host).host == host
+
+
+def test_s1_listener_so_em_loopback_e_rotas_locais_funcionam(dashboard):
+    server, cfg, store, alarm, _ = dashboard
+    assert server._server.server_address[0] == "127.0.0.1"
+    alarm.handle(_event())
+    server.push_frame("cam_a", b"\xff\xd8\xff-frame")
+
+    for path, ctype in [
+        ("/", "text/html"),
+        ("/api/summary", "application/json"),
+        ("/api/events", "application/json"),
+        ("/api/export.csv", "text/csv"),
+    ]:
+        resp, _ = _request(cfg, path)
+        assert resp.status == 200, path
+        assert resp.headers.get_content_type() == ctype, path
+
+    for path, ctype in [
+        ("/events/stream", "text/event-stream"),
+        ("/camera/cam_a/stream", "multipart/x-mixed-replace"),
+    ]:
+        conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=5)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        assert resp.status == 200, path
+        assert resp.headers.get_content_type() == ctype, path
+        assert resp.fp.readline(), path
+        conn.close()
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8080", "10.0.0.5", "[::1"])
+def test_s1_host_header_externo_e_bloqueado(dashboard, host):
+    _, cfg, *_ = dashboard
+    resp, _ = _request(cfg, "/api/summary", host=host)
+    assert resp.status == 403
+    assert resp.getheader("Access-Control-Allow-Origin") is None
+
+
+def test_s1_host_header_local_aceito(dashboard):
+    _, cfg, *_ = dashboard
+    for host in (f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", "localhost"):
+        resp, _ = _request(cfg, "/api/summary", host=host)
+        assert resp.status == 200, host
+        assert resp.getheader("Access-Control-Allow-Origin") is None
+
+
+# --- S2: /snapshots/ só serve JPG registrado em evento ------------------------
+
+def test_s2_snapshot_registrado_e_servido_como_jpeg(dashboard):
+    _, cfg, store, alarm, artifacts = dashboard
+    alarm.handle(_event())
+    name = store.query()["items"][0]["snapshot"]
+
+    resp, body = _request(cfg, f"/snapshots/{name}")
+    assert resp.status == 200
+    assert resp.headers.get_content_type() == "image/jpeg"
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+    assert body == (artifacts / "snapshots" / name).read_bytes()
+
+
+def test_s2_internos_e_entradas_invalidas_dao_404(dashboard):
+    _, cfg, store, alarm, artifacts = dashboard
+    alarm.handle(_event())
+    snaps = artifacts / "snapshots"
+    real = store.query()["items"][0]["snapshot"]
+    jpeg = (snaps / real).read_bytes()
+
+    shutil.copy(artifacts / "events.db", snaps / "events.db")
+    shutil.copy(artifacts / "events.jsonl", snaps / "events.jsonl")
+    (snaps / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    (snaps / "page.html").write_text("<script>alert(1)</script>")
+    (snaps / "snapshot_orfao.jpg").write_bytes(jpeg)              # sem evento
+    (snaps / "snapshot_link.jpg").symlink_to(artifacts / "events.db")
+    (snaps / "snapshot_falso.jpg").write_bytes(b"SQLite format 3\x00")
+    for name in ("snapshot_link.jpg", "snapshot_falso.jpg", "events.db"):
+        store.save(_event(), snapshot_path=name)
+
+    for path in [
+        "/snapshots/events.db", "/snapshots/events.db-wal", "/snapshots/events.jsonl",
+        "/snapshots/clip.mp4", "/snapshots/page.html", "/snapshots/snapshot_orfao.jpg",
+        "/snapshots/snapshot_link.jpg", "/snapshots/snapshot_falso.jpg",
+        "/snapshots/..%2Fevents.db", "/snapshots/%2e%2e/events.jsonl",
+        "/snapshots/../events.db", "/snapshots/..%2F..%2F..%2Fetc%2Fpasswd",
+        f"/snapshots/%2F{artifacts}%2Fevents.db", "/snapshots/", "/events.db",
+        "/events.jsonl", "/artifacts/events.db",
+    ]:
+        resp, body = _request(cfg, path)
+        assert resp.status == 404, path
+        assert b"SQLite" not in body and b"INTRUSION" not in body, path
+
+    resp, _ = _request(cfg, f"/snapshots/{real}")
+    assert resp.status == 200
+
+
+# --- S3: DOM do dashboard sem interpretação de HTML ---------------------------
+
+def test_s3_script_nao_usa_innerhtml_nem_handlers_inline():
+    assert "innerHTML" not in _HTML
+    assert "insertAdjacentHTML" not in _HTML
+    assert " onclick=" not in _HTML and " onerror=" not in _HTML
+
+
+_DOM_HARNESS = r"""
+const { JSDOM } = require('jsdom');
+const html = require('fs').readFileSync(0, 'utf8');
+const dom = new JSDOM(html, {
+  runScripts: 'dangerously',
+  beforeParse(w) {
+    w.EventSource = class { addEventListener() {} close() {} };
+    w.fetch = () => new Promise(() => {});
+    w.setInterval = () => 0;
+  },
+});
+const w = dom.window, d = w.document;
+const P = '<img src=x onerror="window.__pwned=1">';
+const CAM = 'x" onmouseover="window.__pwned=2"><svg onload=window.__pwned=3>';
+w.handleEvent({kind: 'INTRUSION_START', camera_id: CAM, track_id: P, zone_id: P,
+               message: P, ts: P, is_replay: true});
+w.handleEvent({kind: P, camera_id: CAM, message: 'm'});
+w.updateCamera(CAM, {online: true, has_frame: true});
+w.handleEvent({kind: 'CAMERA_ONLINE', camera_id: 'cam_ok', message: 'normal'});
+const log = d.getElementById('log-list');
+const card = d.getElementById('cam-' + CAM);
+console.log(JSON.stringify({
+  pwned: w.__pwned === undefined ? null : w.__pwned,
+  injected: d.querySelectorAll(
+    '#log-list img, #log-list svg, #cameras svg, [onerror], [onmouseover], [onload]').length,
+  logItems: log.children.length,
+  firstMsg: log.firstElementChild.querySelector('.msg').textContent,
+  intrusionMsg: log.children[2].querySelector('.msg').textContent,
+  badge: log.children[1].querySelector('.badge').textContent,
+  badgeClasses: log.children[1].className,
+  cardTitle: card && card.querySelector('h3').textContent,
+  imgSrc: card && card.querySelector('img').getAttribute('src'),
+  imgAlt: card && card.querySelector('img').getAttribute('alt'),
+}));
+"""
+
+
+def test_s3_payloads_ficam_literais_no_dom():
+    node = shutil.which("node")
+    if node is None or subprocess.run(
+        [node, "-e", "require('jsdom')"], capture_output=True, check=False
+    ).returncode:
+        pytest.skip("node + jsdom indisponíveis (NODE_PATH)")
+    out = subprocess.run(
+        [node, "-e", _DOM_HARNESS], input=_HTML, capture_output=True,
+        text=True, check=True, timeout=30,
+    ).stdout
+    r = json.loads(out)
+    payload = '<img src=x onerror="window.__pwned=1">'
+    cam = 'x" onmouseover="window.__pwned=2"><svg onload=window.__pwned=3>'
+    assert r["pwned"] is None
+    assert r["injected"] == 0
+    assert r["logItems"] == 3
+    assert r["firstMsg"] == "[cam_ok] normal"
+    assert r["intrusionMsg"] == f"[{cam}] #{payload} {payload}"
+    assert r["badge"] == payload
+    assert r["badgeClasses"] == "log-item"
+    assert r["cardTitle"] == cam and r["imgAlt"] == cam
+    assert r["imgSrc"] == f"/camera/{_encode_uri_component(cam)}/stream"
+
+
+def _encode_uri_component(s: str) -> str:
+    from urllib.parse import quote
+    return quote(s, safe="-_.!~*'()")
+
+
+# --- S4: URL RTSP nunca vai para o log ---------------------------------------
+
+SECRETS = ("usr_SYNTH", "pw_SYNTH", "tok_SYNTH")
+
+
+def _rtsp_url() -> str:
+    return f"rtsp://usr_SYNTH:pw_SYNTH@127.0.0.1:{_free_port()}/live?token=tok_SYNTH"
+
+
+def test_s4_falha_e_reconexao_nao_registram_credenciais(monkeypatch, capfd):
+    cam = CameraCapture(CameraConfig(camera_id="cam_rtsp", source=_rtsp_url(),
+                                     reconnect_delay_s=0.05))
+    attempts = []
+    real_open = cam._open
+
+    def counting_open(source):
+        attempts.append(source)
+        if len(attempts) >= 3:
+            cam._stop_event.set()
+        return real_open(source)
+
+    monkeypatch.setattr(cam, "_open", counting_open)
+    with capture_logs() as logs:
+        cam._run()
+    err = capfd.readouterr()
+
+    failures = [e for e in logs if e["event"] == "camera_open_failed"]
+    assert len(failures) == 3
+    assert all(e["source_kind"] == "url:rtsp" and e["camera_id"] == "cam_rtsp"
+               for e in failures)
+    dumped = json.dumps(logs, default=str) + err.out + err.err
+    for secret in SECRETS:
+        assert secret not in dumped
+
+
+def test_s4_stream_perdido_nao_registra_credenciais(monkeypatch):
+    cam = CameraCapture(CameraConfig(camera_id="cam_rtsp", source=_rtsp_url(),
+                                     reconnect_delay_s=0.05))
+    opened = []
+
+    class FakeCap:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            cam._stop_event.set()
+            return False, None
+
+        def get(self, _):
+            return 0
+
+        def release(self):
+            pass
+
+    def fake_open(source):
+        opened.append(source)
+        return FakeCap()
+
+    monkeypatch.setattr(cam, "_open", fake_open)
+    with capture_logs() as logs:
+        cam._run()
+    assert opened
+    dumped = json.dumps(logs, default=str)
+    for secret in SECRETS:
+        assert secret not in dumped
+
+
+@pytest.mark.parametrize("source,kind", [
+    (0, "device"), ("rtsp://u:p@h/x", "url:rtsp"), ("http://h/x?token=t", "url:http"),
+    ("clips/demo.mp4", "file"), (r"C:\clips\demo.mp4", "file"),
+])
+def test_s4_classificacao_da_fonte(source, kind):
+    from munck_safety.camera.capture import _source_kind
+    assert _source_kind(source) == kind
+
+
+# --- S6: retenção apaga SQLite, JPG e JSONL expirados --------------------------
+
+def _backdate(path: Path, ts: float) -> None:
+    os.utime(path, (ts, ts), follow_symlinks=False)
+
+
+def test_s6_lote_expirado_removido_e_atual_preservado(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    store = EventStore(str(artifacts / "events.db"), retention_days=7)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    old_ts = time.time() - 10 * 86400
+    snaps = artifacts / "snapshots"
+
+    alarm.handle(_event(camera_id="cam_old"))
+    old_snap, = snaps.iterdir()
+    _backdate(old_snap, old_ts)
+    with store._conn() as conn:
+        conn.execute("UPDATE events SET ts = ?", (old_ts,))
+    old_line = json.loads((artifacts / "events.jsonl").read_text())
+    old_line["ts"] = "2000-01-01T00:00:00+00:00"
+    (artifacts / "events.jsonl").write_text(json.dumps(old_line) + "\n")
+
+    orphan = snaps / "snapshot_orfao_cam_old.jpg"
+    orphan.write_bytes(b"\xff\xd8\xff")
+    _backdate(orphan, old_ts)
+    outside = tmp_path / "fora.jpg"
+    outside.write_bytes(b"\xff\xd8\xff")
+    _backdate(outside, old_ts)
+    link = snaps / "snapshot_link.jpg"
+    link.symlink_to(outside)
+    _backdate(link, old_ts)
+    unrelated = snaps / "leia-me.txt"
+    unrelated.write_text("x")
+    _backdate(unrelated, old_ts)
+
+    alarm.handle(_event(camera_id="cam_new"))
+
+    with capture_logs() as logs:
+        from munck_safety.app import _purge_expired
+        _purge_expired(store, alarm, retention_days=7)
+
+    remaining = sorted(p.name for p in snaps.iterdir())
+    assert not old_snap.exists() and not orphan.exists()
+    assert any("cam_new" in n for n in remaining)
+    assert link.is_symlink() and outside.exists()      # symlink não é seguido
+    assert unrelated.exists()                           # fora da allowlist
+    items = store.query()["items"]
+    assert [i["camera_id"] for i in items] == ["cam_new"]
+    lines = (artifacts / "events.jsonl").read_text().splitlines()
+    assert [json.loads(line)["camera_id"] for line in lines] == ["cam_new"]
+    wal = artifacts / "events.db-wal"
+    assert not wal.exists() or b"cam_old" not in wal.read_bytes()
+    assert b"cam_old" not in (artifacts / "events.db").read_bytes()
+    purged = next(e for e in logs if e["event"] == "artifacts_purged")
+    assert purged["snapshots"] == 2 and purged["jsonl_records"] == 1
+
+
+def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    snap = artifacts / "snapshots" / "snapshot_x_cam_a_INTRUSION_START.jpg"
+    snap.write_bytes(b"\xff\xd8\xff")
+    _backdate(snap, 0)
+
+    def deny(path):
+        raise PermissionError(13, "denied", str(path))
+
+    monkeypatch.setattr(os, "unlink", deny)
+    with capture_logs() as logs:
+        alarm.purge_older_than(time.time())
+    assert snap.exists()
+    failure, = [e for e in logs if e["event"] == "snapshot_purge_failed"]
+    assert failure == {"event": "snapshot_purge_failed", "log_level": "warning",
+                       "file": snap.name, "error": "PermissionError"}
+    assert str(artifacts) not in json.dumps(logs)

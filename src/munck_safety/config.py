@@ -6,6 +6,7 @@ Uso:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections import Counter
 from pathlib import Path
@@ -100,11 +101,28 @@ class PPEDetectorConfig(BaseModel):
 
 class DashboardConfig(BaseModel):
     enabled: bool = True
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8080
-    retention_days: int = 30                  # retenção de eventos no banco
+    retention_days: int = 30                  # retenção de eventos, snapshots e JSONL
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
+
+    @field_validator("host")
+    @classmethod
+    def _loopback_only(cls, v: str) -> str:
+        # O dashboard não tem autenticação nem TLS: só pode escutar em loopback.
+        if v == "localhost":
+            return v
+        try:
+            if ipaddress.IPv4Address(v).is_loopback:
+                return v
+        except ValueError:
+            pass
+        raise ValueError(
+            f"dashboard.host '{v}' não é loopback. O dashboard não tem "
+            "autenticação nem TLS; use 127.0.0.1 ou localhost."
+        )
+
 
 def _duplicates(ids: list[str]) -> list[str]:
     return [i for i, n in Counter(ids).items() if n > 1]

@@ -4,11 +4,16 @@ Gerenciador de alarmes e evidências.
 - Alarme sonoro (arquivo .wav/.ogg ou beep sintético).
 - Snapshot do frame no momento da intrusão.
 - Log de eventos em JSONL auditável.
+- Descarte de snapshots e registros JSONL fora do prazo de retenção.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
+import tempfile
 import threading
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -25,6 +30,11 @@ _ALARM_KINDS    = {EventKind.INTRUSION_START}
 _ATTENTION_KINDS = {EventKind.ATTENTION_START}
 _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
 
+# Snapshots ficam em subdiretório próprio, separados do SQLite e do JSONL.
+SNAPSHOT_DIRNAME = "snapshots"
+SNAPSHOT_NAME_RE = re.compile(r"snapshot_[A-Za-z0-9_-]+\.jpg")
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
 
 class AlarmManager:
     """Processa SafetyEvent e executa resposta (som + evidência)."""
@@ -33,8 +43,10 @@ class AlarmManager:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
         self._artifacts = Path(cfg.artifacts_dir)
-        self._artifacts.mkdir(parents=True, exist_ok=True)
+        self._snapshots = self._artifacts / SNAPSHOT_DIRNAME
+        self._snapshots.mkdir(parents=True, exist_ok=True)
         self._log_path = self._artifacts / "events.jsonl"
+        self._log_lock = threading.Lock()
         self._sound_backend = self._init_sound()
 
     def handle(self, event: SafetyEvent) -> int | None:
@@ -110,9 +122,9 @@ class AlarmManager:
         try:
             import cv2  # type: ignore[import-untyped]
             ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-            cam = event.camera_id or "unknown"
+            cam = _UNSAFE_NAME_CHARS.sub("_", event.camera_id or "unknown")
             name = f"snapshot_{ts}_{cam}_{event.kind.value}.jpg"
-            path = self._artifacts / name
+            path = self._snapshots / name
             if not cv2.imwrite(str(path), event.frame):
                 log.warning("snapshot_error", path=str(path), error="cv2.imwrite returned False")
                 return None
@@ -133,10 +145,67 @@ class AlarmManager:
             "message": event.message,
         }
         try:
-            with self._log_path.open("a", encoding="utf-8") as f:
+            with self._log_lock, self._log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception as exc:
             log.warning("event_log_error", error=str(exc))
+
+    def purge_older_than(self, cutoff_ts: float) -> None:
+        """Descarta snapshots (inclusive órfãos) e linhas JSONL anteriores a cutoff_ts."""
+        snapshots = self._purge_snapshots(cutoff_ts)
+        records = self._purge_event_log(cutoff_ts)
+        if snapshots or records:
+            log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
+
+    def _purge_snapshots(self, cutoff_ts: float) -> int:
+        removed = 0
+        with os.scandir(self._snapshots) as entries:
+            for entry in entries:
+                if not (
+                    SNAPSHOT_NAME_RE.fullmatch(entry.name)
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError as exc:
+                    log.warning("snapshot_purge_failed", file=entry.name,
+                                error=type(exc).__name__)
+        return removed
+
+    def _purge_event_log(self, cutoff_ts: float) -> int:
+        with self._log_lock:
+            if self._log_path.is_symlink() or not self._log_path.is_file():
+                return 0
+            kept: list[str] = []
+            removed = 0
+            with self._log_path.open(encoding="utf-8") as f:
+                for line in f:
+                    if _record_ts(line) >= cutoff_ts:
+                        kept.append(line)
+                    else:
+                        removed += 1
+            if not removed:
+                return 0
+            try:
+                self._rewrite_event_log(kept)
+            except OSError as exc:
+                log.warning("event_log_purge_failed", error=type(exc).__name__)
+                return 0
+            return removed
+
+    def _rewrite_event_log(self, lines: list[str]) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self._artifacts, prefix=".events.jsonl.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            os.replace(tmp, self._log_path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
 
     def _init_sound(self) -> str:
         """Detecta o melhor backend de som disponível."""
@@ -161,3 +230,11 @@ class AlarmManager:
         log.warning("sound_backend", backend="terminal_beep",
                     hint="Instale pygame para alarme sonoro completo.")
         return "beep"
+
+
+def _record_ts(line: str) -> float:
+    """Timestamp de uma linha JSONL; linhas ilegíveis contam como expiradas."""
+    try:
+        return datetime.fromisoformat(json.loads(line)["ts"]).timestamp()
+    except (ValueError, KeyError, TypeError):
+        return float("-inf")

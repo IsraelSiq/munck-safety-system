@@ -299,14 +299,16 @@ def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
     monkeypatch.setattr(app.Config, "from_file", lambda _: cfg)
     monkeypatch.setattr(app, "configure_logging", Mock())
     monkeypatch.setattr(app, "EventStore", Mock())
-    monkeypatch.setattr(app, "AlarmManager", Mock(return_value=SimpleNamespace(handle=handle)))
+    monkeypatch.setattr(app, "AlarmManager", Mock(return_value=SimpleNamespace(
+        handle=handle, purge_older_than=lambda cutoff_ts: None,
+    )))
     monkeypatch.setattr(app, "RulesEngine", Mock())
     monkeypatch.setattr(app, "PersonDetector", Mock(return_value=Mock(available=True)))
     monkeypatch.setattr(app, "PPEMonitor", Mock())
     monkeypatch.setattr(CameraCapture, "start", CameraCapture._mark_online)
     monkeypatch.setattr(CameraCapture, "stop", Mock())
     monkeypatch.setattr(app.signal, "signal", register_signal)
-    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: 0.0))
     monkeypatch.setattr(app, "Event", Mock(return_value=Mock(wait=wait)))
 
     assert app.main([]) == 0

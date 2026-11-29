@@ -92,11 +92,20 @@ class EventStore:
         """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
         cutoff = time.time() - self._retention_days * 86400
         with self._conn() as conn:
+            conn.execute("PRAGMA secure_delete=ON")
             cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
             removed = cur.rowcount
         if removed:
+            self._checkpoint_wal()
             log.info("events_purged", count=removed, retention_days=self._retention_days)
         return removed
+
+    def _checkpoint_wal(self) -> None:
+        """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
+        with self._conn() as conn:
+            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            log.warning("wal_checkpoint_incomplete")
 
     # ------------------------------------------------------------------
     # Leitura / filtros
@@ -149,6 +158,14 @@ class EventStore:
             "items": items, "total": total, "page": page,
             "page_size": page_size, "pages": pages,
         }
+
+    def has_snapshot(self, name: str) -> bool:
+        """True se algum evento registrado referencia este snapshot."""
+        with self._ro_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM events WHERE snapshot = ? LIMIT 1", (name,)
+            ).fetchone()
+        return row is not None
 
     def summary(self) -> dict:
         """Contagens agrupadas por kind e severity para o dashboard."""

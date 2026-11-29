@@ -90,7 +90,6 @@ def main(argv=None) -> int:
 
     # --- Persistência e Dashboard ---
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
-    store.purge_old()
 
     camera_healths = {
         cam.camera_id: CameraHealth(camera_id=cam.camera_id, online=False, last_frame_ts=0.0)
@@ -106,6 +105,7 @@ def main(argv=None) -> int:
 
     # --- Alarme (agora com store) ---
     alarm = AlarmManager(cfg.alarm, store=store)
+    _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
         event_id = alarm.handle(event)
@@ -190,7 +190,7 @@ def main(argv=None) -> int:
 
     last_health_tick = time.monotonic()
     last_purge_ts = time.monotonic()
-    PURGE_INTERVAL_S = 3600.0  # purge de eventos antigos a cada hora
+    PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
 
     # Mapa de zonas por câmera para o EPI monitor
     cam_to_zones: dict[str, list[str]] = {}
@@ -263,7 +263,7 @@ def main(argv=None) -> int:
             # Purge periódico
             if now - last_purge_ts >= PURGE_INTERVAL_S:
                 last_purge_ts = now
-                store.purge_old()
+                _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
             if not processed_frame:
                 frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
@@ -283,6 +283,12 @@ def main(argv=None) -> int:
 
     log.info("system_stopped")
     return 0
+
+
+def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) -> None:
+    """Aplica a mesma retenção ao SQLite, aos snapshots e ao JSONL."""
+    store.purge_old()
+    alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
 def _push_frame_to_dashboard(dashboard, image, camera_id: str, detections: list, cfg: Config) -> None:
