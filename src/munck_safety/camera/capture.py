@@ -61,7 +61,8 @@ class CameraCapture:
 
     def stop(self) -> None:
         self._stop_event.set()
-        self._thread.join(timeout=5.0)
+        if self._thread.ident is not None:
+            self._thread.join(timeout=5.0)
         log.info("camera_thread_stopped", camera_id=self.cfg.camera_id)
 
     def get_frame(self, timeout: float = 1.0) -> Optional[Frame]:

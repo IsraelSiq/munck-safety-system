@@ -183,8 +183,8 @@ def main(argv=None) -> int:
 
         for cam_cfg in cfg.cameras:
             cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
-            cap.start()
             captures.append(cap)
+            cap.start()
 
         _alarm_handle_with_sse(SafetyEvent(
             kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
