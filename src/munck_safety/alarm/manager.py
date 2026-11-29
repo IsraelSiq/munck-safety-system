@@ -52,18 +52,23 @@ class AlarmManager:
 
     def _adopt_legacy_snapshots(self) -> None:
         """Move para snapshots/ os JPGs que versões anteriores gravavam na raiz."""
-        with os.scandir(self._artifacts) as entries:
-            for entry in entries:
-                if not (
-                    SNAPSHOT_NAME_RE.fullmatch(entry.name)
-                    and entry.is_file(follow_symlinks=False)
-                ):
-                    continue
-                try:
-                    os.replace(entry.path, self._snapshots / entry.name)
-                except OSError as exc:
-                    log.warning("snapshot_migration_failed", file=entry.name,
-                                error=type(exc).__name__)
+        try:
+            with os.scandir(self._artifacts) as it:
+                entries = [
+                    e for e in it
+                    if SNAPSHOT_NAME_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
+                ]
+        except OSError as exc:
+            log.warning("snapshot_migration_failed", error=type(exc).__name__)
+            return
+        for entry in entries:
+            try:
+                # link + unlink: nunca sobrescreve um snapshot já existente em snapshots/.
+                os.link(entry.path, self._snapshots / entry.name)
+                os.unlink(entry.path)
+            except OSError as exc:
+                log.warning("snapshot_migration_failed", file=entry.name,
+                            error=type(exc).__name__)
 
     def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)

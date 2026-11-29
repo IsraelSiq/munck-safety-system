@@ -451,3 +451,25 @@ def test_s2_s6_snapshot_legado_na_raiz_e_migrado(dashboard, quiet_alarm):
     assert resp.status == 200 and body == b"\xff\xd8\xfflegado"
     alarm.purge_older_than(time.time() - 7 * 86400)
     assert not (artifacts / "snapshots" / name).exists()
+
+
+def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    name = "snapshot_20260101T000000000000_cam_a_INTRUSION_START.jpg"
+    (artifacts / "snapshots").mkdir(parents=True)
+    (artifacts / "snapshots" / name).write_bytes(b"\xff\xd8\xffatual")
+    (artifacts / name).write_bytes(b"\xff\xd8\xfflegado")
+
+    with capture_logs() as logs:
+        AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    assert (artifacts / "snapshots" / name).read_bytes() == b"\xff\xd8\xffatual"
+    assert (artifacts / name).exists()
+    assert any(e["event"] == "snapshot_migration_failed" for e in logs)
+
+    def deny(path):
+        raise PermissionError(13, "denied", str(path))
+
+    monkeypatch.setattr(os, "scandir", deny)
+    with capture_logs() as logs:
+        AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    assert any(e["event"] == "snapshot_migration_failed" for e in logs)
