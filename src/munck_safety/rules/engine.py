@@ -73,6 +73,33 @@ class RulesEngine:
         with self._lock:
             return self._operation_active
 
+    def active_alerts(self) -> list[dict[str, object]]:
+        """Retorna snapshot dos alertas N1/N2 ativos no momento."""
+        with self._lock:
+            if not self._operation_active:
+                return []
+            zones_by_id = {z.zone_id: z for z in self._zones}
+            alerts: list[dict[str, object]] = []
+            for zone_id, zone_states in self._states.items():
+                zone = zones_by_id.get(zone_id)
+                if zone is None:
+                    continue
+                kind = (
+                    EventKind.INTRUSION_START.value
+                    if zone.level == ZoneLevel.CRITICAL
+                    else EventKind.ATTENTION_START.value
+                )
+                for tid, state in zone_states.items():
+                    if state.active:
+                        alerts.append({
+                            "kind": kind,
+                            "level": zone.level.value,
+                            "camera_id": zone.camera_id,
+                            "zone_id": zone_id,
+                            "track_id": tid,
+                        })
+            return alerts
+
     @operation_active.setter
     def operation_active(self, value: bool) -> None:
         with self._lock:

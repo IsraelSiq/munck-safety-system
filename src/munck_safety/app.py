@@ -132,17 +132,18 @@ def main(argv=None) -> int:
 
     captures: list[CameraCapture] = []
     try:
+        health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
+        engine.operation_active = args.operation_active
+
         if cfg.dashboard.enabled:
             dashboard = DashboardServer(
                 store, cfg.dashboard, cfg.alarm.artifacts_dir,
                 camera_healths=camera_healths, health_cfg=cfg.health,
                 get_operation_active=_get_operation_active,
                 set_operation_active=_set_operation_active,
+                get_active_alerts=engine.active_alerts,
             )
             dashboard.start()
-
-        health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
-        engine.operation_active = args.operation_active
 
         # --- Detector de pessoas ---
         detector = PersonDetector(

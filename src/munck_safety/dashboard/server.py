@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import queue
+import secrets
 import select
 import socket
 import threading
@@ -202,6 +203,7 @@ _HTML = r"""<!DOCTYPE html>
 
 <script>
 const MAX_LOG = 200;
+const CONTROL_TOKEN = '__CONTROL_TOKEN__';
 let intrusions = 0;
 let startTime = Date.now();
 let eventSource = null;
@@ -258,6 +260,7 @@ function connectSSE() {
     acknowledgedCritical = false;
     acknowledgedAttention = false;
     renderAlerts();
+    updateStats();
   };
 
   eventSource.onerror = () => {
@@ -293,7 +296,7 @@ function renderOperationState() {
     badge.className = 'pill ok';
     btn.textContent = 'Desativar operação';
   } else {
-    badge.textContent = '⏸️ Operação inativa';
+    badge.textContent = '⏸️ Operação inativa (alertas pausados)';
     badge.className = 'pill inactive';
     btn.textContent = 'Ativar operação';
   }
@@ -304,11 +307,20 @@ function renderOperationState() {
 function toggleOperation() {
   if (opBusy || operationActive === null || !operationToggleable) return;
   const nextState = !operationActive;
+  if (!nextState && typeof window.confirm === 'function') {
+    const ok = window.confirm(
+      'Desativar operação? Os alertas de zona (N1/N2) serão pausados.'
+    );
+    if (!ok) return;
+  }
   opBusy = true;
   renderOperationState();
   fetch('/api/operation', {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Dashboard-Token': CONTROL_TOKEN,
+    },
     body: JSON.stringify({active: nextState}),
   })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
@@ -324,7 +336,10 @@ function toggleOperation() {
         }
       }
     })
-    .catch(() => {})
+    .catch((err) => {
+      const detail = err && err.message ? ' (' + err.message + ')' : '';
+      document.getElementById('status').textContent = 'Erro ao alterar operação' + detail;
+    })
     .finally(() => {
       opBusy = false;
       renderOperationState();
@@ -542,6 +557,29 @@ function addLog(ts, type, msg, cam, track) {
   while (list.children.length > MAX_LOG) list.removeChild(list.lastChild);
 }
 
+function syncActiveAlerts(alerts) {
+  const nextIntrusions = new Map();
+  const nextAttentions = new Map();
+  for (const a of alerts) {
+    const cam = a.camera_id || '';
+    const zone = a.zone_id || '';
+    const track = a.track_id != null ? a.track_id : '';
+    const entry = {cam, zone, track, target: formatAlertTarget(track, cam, zone)};
+    if (a.kind === 'INTRUSION_START') {
+      nextIntrusions.set(alertKey(cam, zone, track), entry);
+    } else if (a.kind === 'ATTENTION_START') {
+      nextAttentions.set(alertKey(cam, zone, track), entry);
+    }
+  }
+  activeIntrusions.clear();
+  for (const [k, v] of nextIntrusions.entries()) activeIntrusions.set(k, v);
+  activeAttentions.clear();
+  for (const [k, v] of nextAttentions.entries()) activeAttentions.set(k, v);
+  if (activeIntrusions.size === 0) acknowledgedCritical = false;
+  if (activeAttentions.size === 0) acknowledgedAttention = false;
+  renderAlerts();
+}
+
 function updateStats() {
   const uptime = Math.floor((Date.now() - startTime) / 1000);
   const h = Math.floor(uptime / 3600);
@@ -560,6 +598,9 @@ function updateStats() {
       operationActive = d.operation_active;
       operationToggleable = d.operation_toggleable === true;
       renderOperationState();
+    }
+    if (Array.isArray(d.active_alerts)) {
+      syncActiveAlerts(d.active_alerts);
     }
   }).catch(() => {
     document.getElementById('status').textContent = 'Servidor indisponível';
@@ -693,6 +734,10 @@ class SSEBroker:
                 with suppress(queue.Full):
                     q.put_nowait((None, b""))
 
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
 
 # Singleton global
 sse_broker = SSEBroker()
@@ -704,6 +749,8 @@ sse_broker = SSEBroker()
 
 MAX_PAGE_SIZE = 500
 MAX_POST_BODY = 256
+MAX_SSE_CLIENTS = 32
+REQUEST_TIMEOUT_S = 5.0
 _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1"})
 _JPEG_MAGIC = b"\xff\xd8\xff"
 
@@ -717,7 +764,18 @@ class _Handler(BaseHTTPRequestHandler):
     health_cfg: HealthConfig
     get_operation_active: Callable[[], bool] | None = None
     set_operation_active: Callable[[bool], bool] | None = None
+    get_active_alerts: Callable[[], list[dict[str, object]]] | None = None
     sse_stop: threading.Event | None = None
+    control_token: str = ""
+    track_handler: Callable[[], Iterator[None]] | None = None
+    timeout = REQUEST_TIMEOUT_S
+
+    def handle(self) -> None:
+        if self.track_handler is not None:
+            with self.track_handler():
+                super().handle()
+        else:
+            super().handle()
 
     def log_message(self, fmt: str, *args: object) -> None:
         pass  # Suprime logs do stdlib para não poluir o structlog
@@ -731,7 +789,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._host_allowed():
                 self._send(403, b"Forbidden host", "text/plain")
             elif path == "/" or path == "":
-                self._send_html(_HTML)
+                self._send_html(_HTML.replace("__CONTROL_TOKEN__", self.control_token))
             elif path == "/api/summary":
                 data = self.store.summary()
                 camera_status = self._camera_status()
@@ -741,6 +799,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if self.get_operation_active is not None:
                     data["operation_active"] = bool(self.get_operation_active())
                     data["operation_toggleable"] = self.set_operation_active is not None
+                if self.get_active_alerts is not None:
+                    data["active_alerts"] = list(self.get_active_alerts())
                 self._send_json(data)
             elif path == "/api/events":
                 result = self.store.query(
@@ -783,6 +843,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         try:
+            if self.sse_stop is not None and self.sse_stop.is_set():
+                self._send(503, b"Server shutting down", "text/plain")
+                return
             if not self._host_allowed():
                 self._send(403, b"Forbidden host", "text/plain")
                 return
@@ -801,33 +864,40 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             active = bool(self.set_operation_active(payload["active"]))
             self._send_json({"operation_active": active})
+        except TimeoutError:
+            with suppress(Exception):
+                self._send(408, b"Request timeout", "text/plain")
         except Exception as exc:
             log.exception("dashboard_handler_error", path=path, error=str(exc))
             with suppress(Exception):
                 self._send(500, b"Internal server error", "text/plain")
 
     def _same_origin_post(self) -> bool:
-        """Bloqueia POST cross-origin (CSRF) exigindo JSON e origem local."""
+        """Exige JSON, Origin exato, Fetch Metadata same-origin e token da sessão."""
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
             return False
         sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if sec_fetch and sec_fetch not in {"same-origin", "none"}:
+        if sec_fetch and sec_fetch != "same-origin":
             return False
         origin = (self.headers.get("Origin") or "").strip()
-        if origin:
-            try:
-                parsed = urllib.parse.urlsplit(origin)
-                origin_port = parsed.port
-            except ValueError:
-                return False
-            server_port = self.server.server_address[1]
-            if parsed.scheme != "http":
-                return False
-            if parsed.hostname not in _LOOPBACK_HOSTNAMES and parsed.hostname != self.cfg.host:
-                return False
-            if (origin_port or 80) != server_port:
-                return False
+        if not origin:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(origin)
+            origin_port = parsed.port
+        except ValueError:
+            return False
+        server_port = self.server.server_address[1]
+        if parsed.scheme != "http" or parsed.path or parsed.query or parsed.fragment:
+            return False
+        if parsed.hostname not in _LOOPBACK_HOSTNAMES and parsed.hostname != self.cfg.host:
+            return False
+        if (origin_port or 80) != server_port:
+            return False
+        token = (self.headers.get("X-Dashboard-Token") or "").strip()
+        if not self.control_token or not secrets.compare_digest(token, self.control_token):
+            return False
         return True
 
     def _read_json_body(self) -> object | None:
@@ -895,6 +965,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _stream_sse(self) -> None:
         """Envia eventos em tempo real via Server-Sent Events."""
+        if sse_broker.client_count() >= MAX_SSE_CLIENTS:
+            self._send(503, b"Too many SSE clients", "text/plain")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -1006,6 +1079,7 @@ class DashboardServer:
         health_cfg: HealthConfig | None = None,
         get_operation_active: Callable[[], bool] | None = None,
         set_operation_active: Callable[[bool], bool] | None = None,
+        get_active_alerts: Callable[[], list[dict[str, object]]] | None = None,
     ) -> None:
         self._store = store
         self._cfg = cfg
@@ -1015,16 +1089,35 @@ class DashboardServer:
         self._health_cfg = health_cfg if health_cfg is not None else HealthConfig()
         self._get_operation_active = get_operation_active
         self._set_operation_active = set_operation_active
+        self._get_active_alerts = get_active_alerts
+        self._control_token = secrets.token_urlsafe(24)
         self._sse_stop = threading.Event()
+        self._handlers_cond = threading.Condition()
+        self._active_handlers = 0
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._ping_thread: Optional[threading.Thread] = None
 
+    @contextmanager
+    def _track_handler(self) -> Iterator[None]:
+        with self._handlers_cond:
+            self._active_handlers += 1
+        try:
+            yield
+        finally:
+            with self._handlers_cond:
+                self._active_handlers -= 1
+                if self._active_handlers == 0:
+                    self._handlers_cond.notify_all()
+
     def start(self) -> None:
         get_op = self._get_operation_active
         set_op = self._set_operation_active
+        get_alerts = self._get_active_alerts
         self._sse_stop = threading.Event()
         stop_event = self._sse_stop
+        token = self._control_token
+        tracker = self._track_handler
 
         class Handler(_Handler):
             store = self._store
@@ -1035,7 +1128,10 @@ class DashboardServer:
             health_cfg = self._health_cfg
             get_operation_active = None if get_op is None else staticmethod(get_op)
             set_operation_active = None if set_op is None else staticmethod(set_op)
+            get_active_alerts = None if get_alerts is None else staticmethod(get_alerts)
             sse_stop = stop_event
+            control_token = token
+            track_handler = staticmethod(tracker)
 
         self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), Handler)
         self._server.daemon_threads = True
@@ -1049,6 +1145,7 @@ class DashboardServer:
         # Thread de ping SSE a cada 10s para manter conexões vivas
         self._ping_thread = threading.Thread(
             target=self._sse_ping_loop,
+            args=(stop_event,),
             name="sse-ping",
             daemon=True,
         )
@@ -1057,9 +1154,8 @@ class DashboardServer:
         host, port = self._server.server_address[:2]
         log.info("dashboard_started", host=host, port=port, url=f"http://{host}:{port}")
 
-    def _sse_ping_loop(self) -> None:
-        while True:
-            time.sleep(10)
+    def _sse_ping_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.wait(10.0):
             sse_broker.ping()
 
     def push_event(self, event_dict: dict) -> None:
@@ -1071,8 +1167,8 @@ class DashboardServer:
         self._frames.put(camera_id, jpeg_bytes)
 
     def stop(self) -> None:
+        self._sse_stop.set()
         if self._server:
-            self._sse_stop.set()
             sse_broker.wake_all()
             self._frames.close()
             self._server.shutdown()
@@ -1082,4 +1178,14 @@ class DashboardServer:
         if self._thread:
             self._thread.join(timeout=5.0)
             self._thread = None
+        if self._ping_thread:
+            self._ping_thread.join(timeout=5.0)
+            self._ping_thread = None
+        with self._handlers_cond:
+            deadline = time.monotonic() + 3.0
+            while self._active_handlers > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._handlers_cond.wait(timeout=remaining)
         log.info("dashboard_stopped")

@@ -280,9 +280,12 @@ class TestShutdown:
 
     def test_stop_encerra_stream_sse_imediatamente(self, running_server):
         server, cfg, _ = running_server
+        ping_thread = server._ping_thread
+        assert ping_thread is not None and ping_thread.is_alive()
         with _get(cfg, "/events/stream", timeout=2) as stream:
             server.stop()
             assert stream.read() == b""
+        assert not ping_thread.is_alive()
 
 
 def _read_mjpeg_headers(response) -> None:
@@ -420,16 +423,23 @@ class TestOperationControl:
             assert summary["operation_active"] is True
             assert summary["operation_toggleable"] is True
 
+            valid_headers = {
+                "Origin": f"http://127.0.0.1:{cfg.port}",
+                "Sec-Fetch-Site": "same-origin",
+                "X-Dashboard-Token": server._control_token,
+            }
             status, body = _post_operation(
                 cfg,
                 json.dumps({"active": False}).encode(),
-                headers={"Origin": f"http://127.0.0.1:{cfg.port}", "Sec-Fetch-Site": "same-origin"},
+                headers=valid_headers,
             )
             assert status == 200
             assert json.loads(body) == {"operation_active": False}
             assert state["active"] is False
 
-            status, body = _post_operation(cfg, json.dumps({"active": True}).encode())
+            status, body = _post_operation(
+                cfg, json.dumps({"active": True}).encode(), headers=valid_headers
+            )
             assert status == 200
             assert json.loads(body) == {"operation_active": True}
             assert state["active"] is True
@@ -458,7 +468,12 @@ class TestOperationControl:
         )
         server.start()
         try:
-            status, _ = _post_operation(cfg, payload)
+            headers = {
+                "Origin": f"http://127.0.0.1:{cfg.port}",
+                "Sec-Fetch-Site": "same-origin",
+                "X-Dashboard-Token": server._control_token,
+            }
+            status, _ = _post_operation(cfg, payload, headers=headers)
             assert status == 400
         finally:
             server.stop()
@@ -476,12 +491,22 @@ class TestOperationControl:
         )
         server.start()
         try:
+            base = {
+                "Origin": f"http://127.0.0.1:{cfg.port}",
+                "Sec-Fetch-Site": "same-origin",
+                "X-Dashboard-Token": server._control_token,
+            }
             for extra_headers in [
-                {"Origin": "https://evil.example"},
-                {"Origin": f"http://127.0.0.1:{cfg.port + 1}"},
-                {"Sec-Fetch-Site": "cross-site"},
-                {"Content-Type": "text/plain"},
-                {"Host": "evil.example"},
+                {"X-Dashboard-Token": server._control_token},  # sem Origin
+                {**base, "Origin": "https://evil.example"},
+                {**base, "Origin": f"http://127.0.0.1:{cfg.port + 1}"},
+                {**base, "Origin": "null"},
+                {**base, "Sec-Fetch-Site": "cross-site"},
+                {**base, "Sec-Fetch-Site": "none"},
+                {**base, "Content-Type": "text/plain"},
+                {**base, "Host": "evil.example"},
+                {"Origin": f"http://127.0.0.1:{cfg.port}", "Sec-Fetch-Site": "same-origin"},
+                {**base, "X-Dashboard-Token": "wrong-token"},
             ]:
                 status, _ = _post_operation(
                     cfg, b'{"active": false}', headers=extra_headers
@@ -492,8 +517,13 @@ class TestOperationControl:
             server.stop()
 
     def test_returns_409_when_unwired(self, running_server):
-        _, cfg, _ = running_server
-        status, _ = _post_operation(cfg, b'{"active": false}')
+        server, cfg, _ = running_server
+        headers = {
+            "Origin": f"http://127.0.0.1:{cfg.port}",
+            "Sec-Fetch-Site": "same-origin",
+            "X-Dashboard-Token": server._control_token,
+        }
+        status, _ = _post_operation(cfg, b'{"active": false}', headers=headers)
         assert status == 409
 
 
