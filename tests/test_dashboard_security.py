@@ -685,3 +685,9 @@ def test_s6_purge_sem_dir_fd_recusa_juncao_e_tolera_erro_de_acesso(tmp_path, qui
         alarm.purge_older_than(time.time())
     assert snap.exists()
     assert any(e["event"] == "snapshot_purge_failed" for e in logs)
+
+
+def test_s6_pasta_de_evidencias_com_ponto_ponto_e_aceita(tmp_path, quiet_alarm):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path / "a" / "b" / "..")))
+    assert ((tmp_path / "a" / "snapshots").stat().st_mode & 0o777) == 0o700

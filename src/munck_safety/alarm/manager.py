@@ -327,12 +327,13 @@ class AlarmManager:
 
 def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
     """Valida e provisiona a pasta de evidências e snapshots/ antes de qualquer gravação."""
-    artifacts = _private_dir(Path(artifacts_dir))
+    artifacts = _private_dir(Path(os.path.abspath(artifacts_dir)))
     return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
 
 
 def _is_redirected(path: Path) -> bool:
     """Link simbólico ou junção do Windows: a pasta resolve para outro lugar."""
+    path = Path(os.path.abspath(path))
     return path.is_symlink() or path.resolve() != path.parent.resolve() / path.name
 
 
