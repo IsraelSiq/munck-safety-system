@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sqlite3
 import sys
 import time
 from contextlib import suppress
@@ -95,6 +96,10 @@ def main(argv=None) -> int:
         cam.camera_id: CameraHealth(camera_id=cam.camera_id, online=False, last_frame_ts=0.0)
         for cam in cfg.cameras
     }
+    # Purge antes do listener: conteúdo vencido nunca chega a ser servido.
+    alarm = AlarmManager(cfg.alarm, store=store)
+    _purge_expired(store, alarm, cfg.dashboard.retention_days)
+
     dashboard: DashboardServer | None = None
     if cfg.dashboard.enabled:
         dashboard = DashboardServer(
@@ -102,10 +107,6 @@ def main(argv=None) -> int:
             camera_healths=camera_healths, health_cfg=cfg.health,
         )
         dashboard.start()
-
-    # --- Alarme (agora com store) ---
-    alarm = AlarmManager(cfg.alarm, store=store)
-    _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
         event_id = alarm.handle(event)
@@ -274,6 +275,7 @@ def main(argv=None) -> int:
             cap.stop()
         if dashboard:
             dashboard.stop()
+        store.close()
         if args.show_preview:
             try:
                 import cv2  # type: ignore[import-untyped]
@@ -287,7 +289,10 @@ def main(argv=None) -> int:
 
 def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) -> None:
     """Aplica a mesma retenção ao SQLite, aos snapshots e ao JSONL."""
-    store.purge_old()
+    try:
+        store.purge_old()
+    except sqlite3.Error as exc:
+        log.warning("event_purge_failed", error=type(exc).__name__)
     alarm.purge_older_than(time.time() - retention_days * 86400)
 
 

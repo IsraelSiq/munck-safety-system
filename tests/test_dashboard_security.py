@@ -39,8 +39,8 @@ def _free_port() -> int:
 def _event(camera_id: str = "cam_a", **kw) -> SafetyEvent:
     return SafetyEvent(
         kind=EventKind.INTRUSION_START, severity=Severity.CRITICAL,
-        camera_id=camera_id, track_id=1, zone_id="z1", message="Intrusão",
-        frame=np.zeros((4, 4, 3), dtype=np.uint8), **kw,
+        camera_id=camera_id, track_id=1, zone_id="z1",
+        frame=np.zeros((4, 4, 3), dtype=np.uint8), **{"message": "Intrusão", **kw},
     )
 
 
@@ -305,7 +305,6 @@ def test_s4_stream_perdido_nao_registra_credenciais(monkeypatch):
             return True
 
         def read(self):
-            cam._stop_event.set()
             return False, None
 
         def get(self, _):
@@ -318,10 +317,15 @@ def test_s4_stream_perdido_nao_registra_credenciais(monkeypatch):
         opened.append(source)
         return FakeCap()
 
+    def stop_on_reconnect():
+        cam._stop_event.set()
+
     monkeypatch.setattr(cam, "_open", fake_open)
+    monkeypatch.setattr(cam, "_wait_reconnect", stop_on_reconnect)
     with capture_logs() as logs:
         cam._run()
     assert opened
+    assert any(e["event"] == "stream_lost" for e in logs)
     dumped = json.dumps(logs, default=str)
     for secret in SECRETS:
         assert secret not in dumped
@@ -330,6 +334,7 @@ def test_s4_stream_perdido_nao_registra_credenciais(monkeypatch):
 @pytest.mark.parametrize("source,kind", [
     (0, "device"), ("rtsp://u:p@h/x", "url:rtsp"), ("http://h/x?token=t", "url:http"),
     ("clips/demo.mp4", "file"), (r"C:\clips\demo.mp4", "file"),
+    ("http://[::1/x?token=tok_SYNTH", "unknown"),
 ])
 def test_s4_classificacao_da_fonte(source, kind):
     from munck_safety.camera.capture import _source_kind
@@ -400,7 +405,7 @@ def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monk
     snap.write_bytes(b"\xff\xd8\xff")
     _backdate(snap, 0)
 
-    def deny(path):
+    def deny(path, **_):
         raise PermissionError(13, "denied", str(path))
 
     monkeypatch.setattr(os, "unlink", deny)
@@ -473,3 +478,100 @@ def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm
     with capture_logs() as logs:
         AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
     assert any(e["event"] == "snapshot_migration_failed" for e in logs)
+
+
+def test_s4_url_malformada_nao_derruba_reconexao(monkeypatch):
+    cam = CameraCapture(CameraConfig(camera_id="cam_rtsp",
+                                     source="rtsp://usr_SYNTH:pw_SYNTH@[::1/live?token=tok_SYNTH",
+                                     reconnect_delay_s=0.01))
+
+    class ClosedCap:
+        def isOpened(self):
+            return False
+
+    attempts = []
+
+    def fake_capture(source):
+        attempts.append(source)
+        if len(attempts) >= 3:
+            cam._stop_event.set()
+        return ClosedCap()
+
+    monkeypatch.setattr("munck_safety.camera.capture.cv2.VideoCapture", fake_capture)
+    with capture_logs() as logs:
+        cam._run()
+    failures = [e for e in logs if e["event"] == "camera_open_failed"]
+    assert len(attempts) == 3 and len(failures) == 3
+    assert all(e["source_kind"] == "unknown" for e in failures)
+    dumped = json.dumps(logs, default=str)
+    for secret in SECRETS:
+        assert secret not in dumped
+
+
+def test_s2_s6_raiz_de_snapshots_redirecionada_e_recusada(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    artifacts.mkdir()
+    (artifacts / "snapshots").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="redirecionada"):
+        AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+
+
+def test_s2_s6_raiz_trocada_por_link_depois_da_partida(dashboard):
+    _, cfg, store, alarm, artifacts = dashboard
+    alarm.handle(_event())
+    name = store.query()["items"][0]["snapshot"]
+    snaps = artifacts / "snapshots"
+    moved = artifacts.parent / "moved"
+    snaps.rename(moved)
+    snaps.symlink_to(moved, target_is_directory=True)
+    _backdate(moved / name, 0)
+
+    resp, _ = _request(cfg, f"/snapshots/{name}")
+    assert resp.status == 404
+    with capture_logs() as logs:
+        alarm.purge_older_than(time.time())
+    assert (moved / name).exists()
+    assert any(e["event"] == "snapshot_purge_failed" for e in logs)
+
+
+def test_s6_pasta_de_snapshots_ausente_nao_impede_purge_do_jsonl(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    (artifacts / "snapshots").rmdir()
+    (artifacts / "events.jsonl").write_text(
+        json.dumps({"ts": "2000-01-01T00:00:00+00:00", "message": "vencido"}) + "\n",
+        encoding="utf-8",
+    )
+    alarm.purge_older_than(time.time())
+    assert (artifacts / "events.jsonl").read_text(encoding="utf-8") == ""
+
+
+def test_s6_wal_bloqueado_por_leitor_e_limpo_no_ciclo_seguinte(tmp_path):
+    import sqlite3
+    db = tmp_path / "events.db"
+    store = EventStore(str(db), retention_days=1)
+    store.save(_event(message="MARCADOR_VENCIDO", timestamp=time.time() - 3 * 86400))
+    reader = sqlite3.connect(str(db))
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM events").fetchone()
+    with capture_logs() as logs:
+        assert store.purge_old() == 1
+    assert any(e["event"] == "wal_checkpoint_incomplete" for e in logs)
+    reader.rollback()
+    assert store.purge_old() == 0
+    wal = Path(f"{db}-wal")
+    assert not wal.exists() or b"MARCADOR_VENCIDO" not in wal.read_bytes()
+    reader.close()
+    store.close()
+    assert b"MARCADOR_VENCIDO" not in db.read_bytes()
+
+
+def test_s6_pastas_e_banco_privados(tmp_path, quiet_alarm):
+    artifacts = tmp_path / "artifacts"
+    EventStore(str(artifacts / "events.db"))
+    AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
+    assert (artifacts.stat().st_mode & 0o777) == 0o700
+    assert ((artifacts / "snapshots").stat().st_mode & 0o777) == 0o700
+    assert ((artifacts / "events.db").stat().st_mode & 0o777) == 0o600

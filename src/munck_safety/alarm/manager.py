@@ -42,9 +42,8 @@ class AlarmManager:
     def __init__(self, cfg: AlarmConfig, store=None) -> None:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
-        self._artifacts = Path(cfg.artifacts_dir)
-        self._snapshots = self._artifacts / SNAPSHOT_DIRNAME
-        self._snapshots.mkdir(parents=True, exist_ok=True)
+        self._artifacts = _private_dir(Path(cfg.artifacts_dir))
+        self._snapshots = _private_dir(self._artifacts / SNAPSHOT_DIRNAME)
         self._adopt_legacy_snapshots()
         self._log_path = self._artifacts / "events.jsonl"
         self._log_lock = threading.Lock()
@@ -179,21 +178,32 @@ class AlarmManager:
             log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
 
     def _purge_snapshots(self, cutoff_ts: float) -> int:
+        # O descritor com O_NOFOLLOW confina listagem e unlink à pasta real snapshots/.
+        try:
+            dir_fd = os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+            return 0
         removed = 0
-        with os.scandir(self._snapshots) as entries:
-            for entry in entries:
-                if not (
-                    SNAPSHOT_NAME_RE.fullmatch(entry.name)
-                    and entry.is_file(follow_symlinks=False)
-                ):
-                    continue
-                try:
-                    if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
-                        os.unlink(entry.path)
-                        removed += 1
-                except OSError as exc:
-                    log.warning("snapshot_purge_failed", file=entry.name,
-                                error=type(exc).__name__)
+        try:
+            with os.scandir(dir_fd) as entries:
+                for entry in entries:
+                    if not (
+                        SNAPSHOT_NAME_RE.fullmatch(entry.name)
+                        and entry.is_file(follow_symlinks=False)
+                    ):
+                        continue
+                    try:
+                        if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
+                            os.unlink(entry.name, dir_fd=dir_fd)
+                            removed += 1
+                    except OSError as exc:
+                        log.warning("snapshot_purge_failed", file=entry.name,
+                                    error=type(exc).__name__)
+        except OSError as exc:
+            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+        finally:
+            os.close(dir_fd)
         return removed
 
     def _purge_event_log(self, cutoff_ts: float) -> int:
@@ -202,12 +212,16 @@ class AlarmManager:
                 return 0
             kept: list[str] = []
             removed = 0
-            with self._log_path.open(encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if _record_ts(line) >= cutoff_ts:
-                        kept.append(line)
-                    else:
-                        removed += 1
+            try:
+                with self._log_path.open(encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if _record_ts(line) >= cutoff_ts:
+                            kept.append(line)
+                        else:
+                            removed += 1
+            except OSError as exc:
+                log.warning("event_log_purge_failed", error=type(exc).__name__)
+                return 0
             if not removed:
                 return 0
             try:
@@ -251,6 +265,15 @@ class AlarmManager:
         log.warning("sound_backend", backend="terminal_beep",
                     hint="Instale pygame para alarme sonoro completo.")
         return "beep"
+
+
+def _private_dir(path: Path) -> Path:
+    """Cria a pasta de evidências só para o dono (0700) e recusa link ou não-diretório."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError(f"pasta de evidências redirecionada ou inválida: {path.name}")
+    os.chmod(path, 0o700)
+    return path
 
 
 def _record_ts(line: str) -> float:

@@ -538,7 +538,8 @@ class _Handler(BaseHTTPRequestHandler):
             or not self.store.has_snapshot(fname)
             or target.is_symlink()
             or not target.is_file()
-            or target.resolve().parent != root.resolve()
+            or root.is_symlink()
+            or target.resolve().parent != self.artifacts_dir.resolve() / SNAPSHOT_DIRNAME
         ):
             log.warning("snapshot_rejected", requested=fname)
             self._send(404, b"Not found", "text/plain")

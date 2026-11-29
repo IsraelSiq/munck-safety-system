@@ -190,7 +190,10 @@ def _source_kind(source: int | str) -> str:
     """Classifica a fonte para diagnóstico sem expor caminho, URL ou credenciais."""
     if isinstance(source, int):
         return "device"
-    scheme = urlsplit(source).scheme.lower()
+    try:
+        scheme = urlsplit(source).scheme.lower()
+    except ValueError:
+        return "unknown"
     if len(scheme) > 1:
         return f"url:{scheme}"
     return "file"

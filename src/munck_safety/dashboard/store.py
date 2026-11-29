@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import sqlite3
 import threading
 import time
@@ -95,10 +96,15 @@ class EventStore:
             conn.execute("PRAGMA secure_delete=ON")
             cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
             removed = cur.rowcount
+        # Sempre: um checkpoint que um leitor bloqueou fica para o ciclo seguinte.
+        self._checkpoint_wal()
         if removed:
-            self._checkpoint_wal()
             log.info("events_purged", count=removed, retention_days=self._retention_days)
         return removed
+
+    def close(self) -> None:
+        """Encerramento: aplica e trunca o WAL; o SQLite remove os sidecars ao fechar."""
+        self._checkpoint_wal()
 
     def _checkpoint_wal(self) -> None:
         """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
@@ -246,6 +252,7 @@ class EventStore:
     def _init_db(self) -> None:
         with self._conn() as conn:
             conn.executescript(_SCHEMA)
+        os.chmod(self._path, 0o600)
         log.info("event_store_ready", path=str(self._path))
 
     @contextmanager
