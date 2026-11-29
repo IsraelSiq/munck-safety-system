@@ -535,7 +535,15 @@ def test_main_operation_toggle_opt_in_and_blocked_on_shutdown(
     store = Mock()
     store.close.side_effect = lambda: events.append("STORE_CLOSE")
     dashboard = Mock()
-    dashboard.begin_shutdown.side_effect = lambda: events.append("BEGIN_SHUTDOWN")
+
+    def on_begin_shutdown() -> None:
+        events.append("BEGIN_SHUTDOWN")
+        setter = captured.get("set_operation_active")
+        if callable(setter):
+            with pytest.raises(RuntimeError):
+                setter(True)
+
+    dashboard.begin_shutdown.side_effect = on_begin_shutdown
     dashboard.stop.side_effect = lambda: events.append("DASHBOARD_STOP")
     alarm = Mock()
     alarm.handle.side_effect = lambda event: (events.append(event.kind.value), len(events))[1]

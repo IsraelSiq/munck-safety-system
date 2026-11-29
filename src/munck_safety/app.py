@@ -292,10 +292,10 @@ def main(argv=None) -> int:
         log.info("shutdown_requested", signal="KeyboardInterrupt")
     finally:
         log.info("shutting_down")
-        if dashboard and hasattr(dashboard, "begin_shutdown"):
-            dashboard.begin_shutdown()
         with op_lock:
             shutting_down = True
+        if dashboard and hasattr(dashboard, "begin_shutdown"):
+            dashboard.begin_shutdown()
         for cap in captures:
             cap.stop()
         engine.operation_active = False

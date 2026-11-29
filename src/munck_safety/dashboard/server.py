@@ -778,6 +778,7 @@ class _Handler(BaseHTTPRequestHandler):
     get_active_alerts: Callable[[], list[dict[str, object]]] | None = None
     sse_stop: threading.Event | None = None
     mutations_closed: threading.Event | None = None
+    mutations_lock: threading.Lock | None = None
     control_token: str = ""
     track_handler: Callable[[], Iterator[None]] | None = None
     timeout = REQUEST_TIMEOUT_S
@@ -876,11 +877,24 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict) or not isinstance(payload.get("active"), bool):
                 self._send(400, b"Invalid payload", "text/plain")
                 return
-            try:
-                active = bool(self.set_operation_active(payload["active"]))
-            except RuntimeError:
-                self._send(503, b"Server shutting down", "text/plain")
-                return
+            if self.mutations_lock is not None:
+                with self.mutations_lock:
+                    if (self.sse_stop is not None and self.sse_stop.is_set()) or (
+                        self.mutations_closed is not None and self.mutations_closed.is_set()
+                    ):
+                        self._send(503, b"Server shutting down", "text/plain")
+                        return
+                    try:
+                        active = bool(self.set_operation_active(payload["active"]))
+                    except RuntimeError:
+                        self._send(503, b"Server shutting down", "text/plain")
+                        return
+            else:
+                try:
+                    active = bool(self.set_operation_active(payload["active"]))
+                except RuntimeError:
+                    self._send(503, b"Server shutting down", "text/plain")
+                    return
             self._send_json({"operation_active": active})
         except TimeoutError:
             with suppress(Exception):
@@ -1116,6 +1130,7 @@ class DashboardServer:
         self._control_token = secrets.token_urlsafe(24)
         self._sse_stop = threading.Event()
         self._mutations_closed = threading.Event()
+        self._mutations_lock = threading.Lock()
         self._handlers_cond = threading.Condition()
         self._active_handlers = 0
         self._server: Optional[ThreadingHTTPServer] = None
@@ -1142,6 +1157,7 @@ class DashboardServer:
         self._mutations_closed = threading.Event()
         stop_event = self._sse_stop
         mutations_closed_event = self._mutations_closed
+        mutations_lock_obj = self._mutations_lock
         token = self._control_token
         tracker = self._track_handler
 
@@ -1157,6 +1173,7 @@ class DashboardServer:
             get_active_alerts = None if get_alerts is None else staticmethod(get_alerts)
             sse_stop = stop_event
             mutations_closed = mutations_closed_event
+            mutations_lock = mutations_lock_obj
             control_token = token
             track_handler = staticmethod(tracker)
 
@@ -1195,10 +1212,11 @@ class DashboardServer:
 
     def begin_shutdown(self) -> None:
         """Bloqueia mutações HTTP imediatamente antes de encerrar câmeras e motor."""
-        self._mutations_closed.set()
+        with self._mutations_lock:
+            self._mutations_closed.set()
 
     def stop(self) -> None:
-        self._mutations_closed.set()
+        self.begin_shutdown()
         self._sse_stop.set()
         if self._server:
             sse_broker.wake_all()

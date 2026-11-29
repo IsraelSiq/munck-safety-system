@@ -297,3 +297,21 @@ def test_desativar_operacao_concorrente_nao_reordena_intrusion_start(zone_cfg):
         EventKind.OPERATION_END,
         EventKind.INTRUSION_END,
     ]
+
+
+def test_active_alerts_snapshot_reflects_active_zones(rules_cfg, zone_cfg):
+    events: list[SafetyEvent] = []
+    engine = make_engine(rules_cfg, zone_cfg, events)
+    assert engine.active_alerts() == []
+
+    engine.operation_active = True
+    det = make_detection(foot_x=0.5, foot_y=0.5)
+    process_n_times(engine, [det], "cam_a", rules_cfg.confirmation_frames)
+    alerts = engine.active_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == EventKind.INTRUSION_START.value
+    assert alerts[0]["camera_id"] == "cam_a"
+    assert alerts[0]["zone_id"] == zone_cfg.zone_id
+
+    engine.operation_active = False
+    assert engine.active_alerts() == []
