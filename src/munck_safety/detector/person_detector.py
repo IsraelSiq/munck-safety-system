@@ -39,11 +39,16 @@ class PersonDetector:
         self._model_path = model_path
         self._model = self._load_model(model_path)
         self._models: dict[str, object | None] = {}
+        self._failing_cameras: set[str] = set()
 
     @property
     def available(self) -> bool:
-        """Indica se o modelo inicial e todos os modelos tentados estão disponíveis."""
-        return self._model is not None and all(model is not None for model in self._models.values())
+        """Modelo carregado, modelos por câmera disponíveis e última inferência bem-sucedida."""
+        return (
+            self._model is not None
+            and all(model is not None for model in self._models.values())
+            and not self._failing_cameras
+        )
 
     def _model_for(self, camera_id: str) -> object | None:
         """Retorna a instância dedicada do modelo para a câmera."""
@@ -59,23 +64,27 @@ class PersonDetector:
                     log.error("model_unavailable", camera_id=camera_id)
         return self._models[camera_id]
 
-    def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection]:
+    def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection] | None:
         """
         Executa inferência + tracking num frame BGR.
 
-        Retorna lista de Detection (pode ser vazia).
-        Nunca lança exceção — falhas são logadas e retornam lista vazia.
+        Retorna lista de Detection (vazia = cena sem pessoas) ou None quando
+        a inferência não pôde ser feita, que não deve ser tratado como cena vazia.
+        Nunca lança exceção — falhas são logadas e marcam o detector indisponível.
         """
         model = self._model_for(camera_id)
         if model is None:
             if self._model is None:
                 log.error("model_unavailable", camera_id=camera_id)
-            return []
+            return None
         try:
-            return self._run(model, frame, camera_id)
+            detections = self._run(model, frame, camera_id)
         except Exception as exc:
             log.exception("detection_error", camera_id=camera_id, error=str(exc))
-            return []
+            self._failing_cameras.add(camera_id)
+            return None
+        self._failing_cameras.discard(camera_id)
+        return detections
 
     def _run(self, model, frame: np.ndarray, camera_id: str) -> list[Detection]:
         h, w = frame.shape[:2]

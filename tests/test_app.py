@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -11,8 +12,11 @@ import pytest
 import munck_safety.app as app
 from munck_safety.app import _EVENT_DB_FILENAME, _configure_evidence_dir, _parse_args
 from munck_safety.camera import CameraCapture
+from munck_safety.camera.capture import Frame
 from munck_safety.config import CameraConfig, Config
-from munck_safety.models import EventKind, SafetyEvent
+from munck_safety.detector import PersonDetector
+from munck_safety.models import EventKind, HealthStatus, SafetyEvent
+from munck_safety.utils import HealthMonitor
 
 
 @pytest.fixture
@@ -305,3 +309,112 @@ def test_main_gives_open_camera_until_first_heartbeat_to_produce_a_frame(
 
     assert app.main([]) == 0
     assert offline_at == [first_heartbeat]
+
+
+def _run_scripted_main(
+    config: Config, monkeypatch: pytest.MonkeyPatch, script: list[str]
+) -> tuple[list[tuple[int, EventKind]], list[tuple[str, HealthStatus]]]:
+    """Roda `app.main` com um frame por item do script: "person", "error" ou "empty".
+
+    Retorna os eventos, com o índice do frame em que ocorreram, e os status de
+    saúde, rotulados com o item do script.
+    """
+    step = {"index": -1}
+    handlers: dict = {}
+    timeline: list[tuple[int, EventKind]] = []
+    statuses: list[tuple[str, HealthStatus]] = []
+
+    person = SimpleNamespace(boxes=[SimpleNamespace(
+        id=_scalar(7), conf=_scalar(0.9),
+        xyxy=[SimpleNamespace(tolist=lambda: [600.0, 300.0, 680.0, 600.0])],
+    )])
+
+    class ScriptedModel:
+        def track(self, frame, **kwargs):
+            outcome = script[step["index"]]
+            if outcome == "error":
+                raise ValueError("Invalid CUDA 'device=99' requested.")
+            return [person] if outcome == "person" else []
+
+    class ScriptedCapture:
+        def __init__(self, cam_cfg, on_health_change, frame_ready=None) -> None:
+            self._camera_id = cam_cfg.camera_id
+
+        def start(self) -> None: ...
+        def stop(self) -> None: ...
+
+        def get_frame(self, timeout: float):
+            step["index"] += 1
+            if step["index"] >= len(script):
+                handlers[app.signal.SIGINT](app.signal.SIGINT, None)
+                return None
+            return Frame(self._camera_id, np.zeros((720, 1280, 3), np.uint8),
+                         time.monotonic())
+
+    class RecordingHealthMonitor(HealthMonitor):
+        def tick(self, *args, **kwargs):
+            health = super().tick(*args, **kwargs)
+            if 0 <= step["index"] < len(script):
+                statuses.append((script[step["index"]], health.status))
+            return health
+
+    alarm = Mock()
+    alarm.handle.side_effect = lambda event: timeline.append((step["index"], event.kind))
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: config), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "DashboardServer", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "AlarmManager", lambda *args, **kwargs: alarm)
+    monkeypatch.setattr(app, "HealthMonitor", RecordingHealthMonitor)
+    monkeypatch.setattr(app, "CameraCapture", ScriptedCapture)
+    monkeypatch.setattr(PersonDetector, "_load_model", lambda self, path: ScriptedModel())
+    monkeypatch.setattr(app.signal, "signal", lambda sig, handler: handlers.update({sig: handler}))
+
+    assert app.main(["--config", "unused.json", "--operation-active"]) == 0
+    return [(i, kind) for i, kind in timeline if 0 <= i < len(script)], statuses
+
+
+SAFETY_KINDS = (EventKind.INTRUSION_START, EventKind.INTRUSION_END, EventKind.MODEL_UNAVAILABLE)
+
+
+def test_inference_failures_do_not_clear_intrusion(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pessoa entra, inferência falha por M frames, depois cena vazia real."""
+    hysteresis = poc_config.rules.hysteresis_frames
+    script = (
+        ["person"] * poc_config.rules.confirmation_frames
+        + ["error"] * hysteresis
+        + ["empty"] * hysteresis
+    )
+    poc_config.health.heartbeat_interval_s = 0.0
+
+    timeline, statuses = _run_scripted_main(poc_config, monkeypatch, script)
+
+    safety = [(i, k) for i, k in timeline if k in SAFETY_KINDS]
+    assert [(script[i], k) for i, k in safety] == [
+        ("person", EventKind.INTRUSION_START),
+        ("error", EventKind.MODEL_UNAVAILABLE),
+        ("empty", EventKind.INTRUSION_END),
+    ]
+    assert safety[-1][0] == len(script) - 1
+    assert {s for outcome, s in statuses if outcome == "error"} == {HealthStatus.FAILED}
+    assert {s for outcome, s in statuses if outcome == "empty"} == {HealthStatus.OK}
+
+
+def test_inference_failure_between_heartbeats_is_reported(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Falha que se recupera antes do próximo heartbeat ainda gera MODEL_UNAVAILABLE."""
+    poc_config.health.heartbeat_interval_s = 3600.0
+
+    timeline, _ = _run_scripted_main(poc_config, monkeypatch, ["empty", "error", "empty"])
+
+    assert (1, EventKind.MODEL_UNAVAILABLE) in timeline
+
+
+def _scalar(value: float) -> SimpleNamespace:
+    """Imita um tensor escalar do ultralytics (`.item()`)."""
+    return SimpleNamespace(item=lambda: value)

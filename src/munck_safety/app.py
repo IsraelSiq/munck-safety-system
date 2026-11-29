@@ -197,6 +197,7 @@ def main(argv=None) -> int:
         while _running:
             frame_ready.clear()
             processed_frame = False
+            inference_failed = False
             for cap in captures:
                 frame = cap.get_frame(timeout=0)
                 if frame is None:
@@ -211,9 +212,15 @@ def main(argv=None) -> int:
                 detections = detector.detect(frame.image, frame.camera_id)
 
                 # --- Motor de intrusão ---
-                occupancy = engine.process(
-                    detections, frame.camera_id, frame=frame.image
-                )
+                # Falha de inferência não é cena vazia: não conta para a
+                # histerese de saída nem encerra intrusões ativas.
+                if detections is None:
+                    inference_failed = True
+                    detections, occupancy = [], {}
+                else:
+                    occupancy = engine.process(
+                        detections, frame.camera_id, frame=frame.image
+                    )
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
                 if dashboard:
@@ -236,9 +243,13 @@ def main(argv=None) -> int:
 
             now = time.monotonic()
 
-            # Health tick
-            if now - last_health_tick >= cfg.health.heartbeat_interval_s:
+            # Health tick periódico, e imediato em falha de inferência (que pode
+            # se recuperar antes do próximo intervalo sem ter sido reportada)
+            # sem adiar o próximo tick periódico.
+            health_due = now - last_health_tick >= cfg.health.heartbeat_interval_s
+            if health_due:
                 last_health_tick = now
+            if health_due or inference_failed:
                 health_monitor.tick(
                     list(camera_healths.values()),
                     model_available=detector.available,
