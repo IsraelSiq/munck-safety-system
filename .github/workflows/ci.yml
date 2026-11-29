@@ -46,7 +46,7 @@ jobs:
           assert config.detector.device == "cpu" and not config.ppe_detector.enabled
           PY
       - name: pytest
-        run: .venv/bin/python -m pytest tests -q
+        run: .venv/bin/python -m pytest tests -q --cov=munck_safety --cov-precision=2 --cov-fail-under=81
       - name: Ruff (informational)
         # Make blocking once existing lint findings are fixed.
         continue-on-error: true
