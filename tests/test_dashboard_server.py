@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -13,10 +14,10 @@ import pytest
 from structlog.testing import capture_logs
 
 from munck_safety.alarm import AlarmManager
-from munck_safety.config import AlarmConfig, DashboardConfig
+from munck_safety.config import AlarmConfig, DashboardConfig, HealthConfig
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.dashboard import server as dashboard_server
-from munck_safety.models import EventKind, SafetyEvent, Severity
+from munck_safety.models import CameraHealth, EventKind, SafetyEvent, Severity
 
 
 def _free_port() -> int:
@@ -64,6 +65,54 @@ def snapshot_event(tmp_path, running_server, monkeypatch):
         frame=np.zeros((4, 4, 3), dtype=np.uint8),
     )
     return alarm, event, cfg, store, artifacts
+
+
+def test_summary_ignores_cached_frames_from_unconfigured_cameras(running_server):
+    server, cfg, _ = running_server
+    server.push_frame("unconfigured", b"cached-frame")
+    with _get(cfg, "/api/summary") as response:
+        assert json.load(response)["cameras"] == []
+
+
+def test_summary_tracks_camera_health_and_keeps_last_frame(tmp_path):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+    cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+    health_cfg = HealthConfig()
+    never_started = CameraHealth(camera_id="never", online=False, last_frame_ts=0.0)
+    camera = CameraHealth(camera_id="clip", online=True, last_frame_ts=0.0)
+    server = DashboardServer(
+        store, cfg, camera_healths={"never": never_started, "clip": camera},
+        health_cfg=health_cfg,
+    )
+    server.start()
+    try:
+        def assert_summary(online, has_frame):
+            with _get(cfg, "/api/summary") as response:
+                summary = json.load(response)
+            assert summary["cameras"] == ["never", "clip"]
+            assert summary["cameras_online"] == int(online)
+            assert summary["camera_status"] == {
+                "never": {"online": False, "has_frame": False},
+                "clip": {"online": online, "has_frame": has_frame},
+            }
+
+        assert_summary(False, False)
+
+        camera.last_frame_ts = time.monotonic()
+        server.push_frame("clip", b"last-frame")
+        assert_summary(True, True)
+
+        camera.last_frame_ts -= health_cfg.camera_timeout_s + 1
+        assert_summary(False, True)
+        with _get(cfg, "/camera/clip/stream") as response:
+            part = b"--frame\r\nContent-Type: image/jpeg\r\n\r\nlast-frame\r\n"
+            assert response.read(len(part)) == part
+
+        camera.last_frame_ts = time.monotonic()
+        server.push_frame("clip", b"new-frame")
+        assert_summary(True, True)
+    finally:
+        server.stop()
 
 
 class TestSnapshotServing:
