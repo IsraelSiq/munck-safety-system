@@ -19,6 +19,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TypedDict
 
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import SafetyEvent
@@ -44,6 +45,26 @@ CREATE INDEX IF NOT EXISTS idx_events_kind     ON events(kind);
 CREATE INDEX IF NOT EXISTS idx_events_severity ON events(severity);
 CREATE INDEX IF NOT EXISTS idx_events_zone     ON events(zone_id);
 """
+
+
+class _StoredEvent(TypedDict):
+    id: int
+    ts: str
+    kind: str
+    severity: str
+    camera_id: str | None
+    track_id: int | None
+    zone_id: str | None
+    message: str
+    snapshot: str | None
+
+
+class EventPage(TypedDict):
+    items: list[_StoredEvent]
+    total: int
+    page: int
+    page_size: int
+    pages: int
 
 
 class EventStore:
@@ -131,7 +152,7 @@ class EventStore:
         until_ts: float | None = None,
         page: int = 1,
         page_size: int = 50,
-    ) -> dict:
+    ) -> EventPage:
         """
         Retorna página de eventos com filtros opcionais.
 
@@ -155,7 +176,7 @@ class EventStore:
                 (*params, page_size, offset),
             ).fetchall()
 
-        items = [
+        items: list[_StoredEvent] = [
             {
                 "id": r[0], "ts": r[1], "kind": r[2], "severity": r[3],
                 "camera_id": r[4], "track_id": r[5], "zone_id": r[6],
@@ -234,11 +255,17 @@ class EventStore:
         return time.time() - self._retention_days * 86400
 
     def _build_where(
-        self, kind, severity, camera_id, zone_id, since_ts, until_ts
-    ) -> tuple[str, list]:
+        self,
+        kind: str | None,
+        severity: str | None,
+        camera_id: str | None,
+        zone_id: str | None,
+        since_ts: float | None,
+        until_ts: float | None,
+    ) -> tuple[str, list[str | float]]:
         # Leituras nunca expõem eventos vencidos, mesmo antes de o purge rodar.
         clauses = ["ts >= ?"]
-        params: list = [self._cutoff()]
+        params: list[str | float] = [self._cutoff()]
         if kind:
             clauses.append("kind = ?")
             params.append(kind)

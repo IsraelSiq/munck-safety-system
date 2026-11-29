@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from munck_safety.alarm.manager import SNAPSHOT_DIRNAME, SNAPSHOT_NAME_RE
 from munck_safety.config import DashboardConfig, HealthConfig
@@ -640,7 +641,7 @@ MJPEG_PART_HEADERS = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
 class FrameStore:
     """Armazena o último frame JPEG de cada câmera para MJPEG streaming."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._changed = threading.Condition()
         self._frames: dict[str, tuple[int, bytes]] = {}
         self._viewers: set[socket.socket] = set()
@@ -699,10 +700,21 @@ class FrameStore:
 # SSE — lista de filas de clientes
 # ---------------------------------------------------------------------------
 
+class LiveEvent(TypedDict):
+    kind: str
+    message: str
+    id: NotRequired[int | None]
+    ts: NotRequired[str]
+    severity: NotRequired[str]
+    camera_id: NotRequired[str | None]
+    track_id: NotRequired[int | None]
+    zone_id: NotRequired[str | None]
+
+
 class SSEBroker:
     """Distribui eventos SSE para todos os clientes conectados."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._clients: list[queue.Queue[tuple[int | None, bytes]]] = []
 
@@ -716,7 +728,7 @@ class SSEBroker:
         with self._lock, suppress(ValueError):
             self._clients.remove(q)
 
-    def publish(self, event_dict: dict) -> None:
+    def publish(self, event_dict: LiveEvent) -> None:
         data = json.dumps(event_dict, ensure_ascii=False, default=str)
         msg = (event_dict.get("id"), f"event: event\ndata: {data}\n\n".encode())
         with self._lock:
@@ -1018,8 +1030,7 @@ class _Handler(BaseHTTPRequestHandler):
 
             replayed_ids = set()
             for item in reversed(recent):
-                item = {**item, "is_replay": True}
-                data = json.dumps(item, ensure_ascii=False, default=str)
+                data = json.dumps({**item, "is_replay": True}, ensure_ascii=False, default=str)
                 self.wfile.write(f"event: event\ndata: {data}\n\n".encode())
                 replayed_ids.add(item["id"])
             self.wfile.flush()
@@ -1198,7 +1209,7 @@ class DashboardServer:
         while not stop_event.wait(10.0):
             sse_broker.ping()
 
-    def push_event(self, event_dict: dict) -> None:
+    def push_event(self, event_dict: LiveEvent) -> None:
         """Pusha evento para todos os clientes SSE conectados."""
         sse_broker.publish(event_dict)
 
