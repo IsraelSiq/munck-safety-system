@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sqlite3
 import sys
 import time
 from contextlib import suppress
@@ -19,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event
 
-from munck_safety.alarm import AlarmManager
+from munck_safety.alarm import AlarmManager, prepare_evidence_dir
 from munck_safety.camera import CameraCapture
 from munck_safety.config import CameraConfig, Config
 from munck_safety.dashboard import DashboardServer, EventStore
@@ -89,13 +90,19 @@ def main(argv=None) -> int:
              ppe_zones=len(cfg.ppe_zones))
 
     # --- Persistência e Dashboard ---
+    # A pasta é validada (sem link, 0700) antes de o SQLite abrir qualquer arquivo nela.
+    artifacts, _ = prepare_evidence_dir(cfg.alarm.artifacts_dir)
+    cfg.alarm.artifacts_dir = str(artifacts)
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
-    store.purge_old()
 
     camera_healths = {
         cam.camera_id: CameraHealth(camera_id=cam.camera_id, online=False, last_frame_ts=0.0)
         for cam in cfg.cameras
     }
+    # Purge antes do listener: conteúdo vencido nunca chega a ser servido.
+    alarm = AlarmManager(cfg.alarm, store=store)
+    _purge_expired(store, alarm, cfg.dashboard.retention_days)
+
     dashboard: DashboardServer | None = None
     if cfg.dashboard.enabled:
         dashboard = DashboardServer(
@@ -103,9 +110,6 @@ def main(argv=None) -> int:
             camera_healths=camera_healths, health_cfg=cfg.health,
         )
         dashboard.start()
-
-    # --- Alarme (agora com store) ---
-    alarm = AlarmManager(cfg.alarm, store=store)
 
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
         event_id = alarm.handle(event)
@@ -190,7 +194,7 @@ def main(argv=None) -> int:
 
     last_health_tick = time.monotonic()
     last_purge_ts = time.monotonic()
-    PURGE_INTERVAL_S = 3600.0  # purge de eventos antigos a cada hora
+    PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
 
     # Mapa de zonas por câmera para o EPI monitor
     cam_to_zones: dict[str, list[str]] = {}
@@ -263,7 +267,7 @@ def main(argv=None) -> int:
             # Purge periódico
             if now - last_purge_ts >= PURGE_INTERVAL_S:
                 last_purge_ts = now
-                store.purge_old()
+                _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
             if not processed_frame:
                 frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
@@ -274,6 +278,7 @@ def main(argv=None) -> int:
             cap.stop()
         if dashboard:
             dashboard.stop()
+        store.close()
         if args.show_preview:
             try:
                 import cv2  # type: ignore[import-untyped]
@@ -283,6 +288,15 @@ def main(argv=None) -> int:
 
     log.info("system_stopped")
     return 0
+
+
+def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) -> None:
+    """Aplica a mesma retenção ao SQLite, aos snapshots e ao JSONL."""
+    try:
+        store.purge_old()
+    except sqlite3.Error as exc:
+        log.warning("event_purge_failed", error=type(exc).__name__)
+    alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
 def _push_frame_to_dashboard(dashboard, image, camera_id: str, detections: list, cfg: Config) -> None:

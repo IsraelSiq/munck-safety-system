@@ -4,11 +4,18 @@ Gerenciador de alarmes e evidências.
 - Alarme sonoro (arquivo .wav/.ogg ou beep sintético).
 - Snapshot do frame no momento da intrusão.
 - Log de eventos em JSONL auditável.
+- Descarte de snapshots e registros JSONL fora do prazo de retenção.
 """
 from __future__ import annotations
 
+import errno
+import itertools
 import json
+import os
+import re
+import tempfile
 import threading
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -25,6 +32,22 @@ _ALARM_KINDS    = {EventKind.INTRUSION_START}
 _ATTENTION_KINDS = {EventKind.ATTENTION_START}
 _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
 
+# Snapshots ficam em subdiretório próprio, separados do SQLite e do JSONL.
+SNAPSHOT_DIRNAME = "snapshots"
+SNAPSHOT_NAME_RE = re.compile(r"snapshot_[A-Za-z0-9_-]+\.jpg")
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+_DIR_FD_OK = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and os.open in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+)
+_SNAPSHOT_WRITE_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+)
+
 
 class AlarmManager:
     """Processa SafetyEvent e executa resposta (som + evidência)."""
@@ -32,10 +55,59 @@ class AlarmManager:
     def __init__(self, cfg: AlarmConfig, store=None) -> None:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
-        self._artifacts = Path(cfg.artifacts_dir)
-        self._artifacts.mkdir(parents=True, exist_ok=True)
+        self._artifacts, self._snapshots = prepare_evidence_dir(cfg.artifacts_dir)
+        self._adopt_legacy_snapshots()
         self._log_path = self._artifacts / "events.jsonl"
+        self._log_lock = threading.Lock()
         self._sound_backend = self._init_sound()
+
+    def _adopt_legacy_snapshots(self) -> None:
+        """Move para snapshots/ os JPGs que versões anteriores gravavam na raiz."""
+        try:
+            with os.scandir(self._artifacts) as it:
+                entries = [
+                    e for e in it
+                    if SNAPSHOT_NAME_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
+                ]
+        except OSError as exc:
+            log.warning("snapshot_migration_failed", error=type(exc).__name__)
+            return
+        for entry in entries:
+            try:
+                self._adopt_legacy_snapshot(entry)
+            except OSError as exc:
+                log.warning("snapshot_migration_failed", file=entry.name,
+                            error=type(exc).__name__)
+
+    def _adopt_legacy_snapshot(self, entry: os.DirEntry) -> None:
+        # link + unlink nunca sobrescreve. Na colisão, o legado entra com outro nome:
+        # sem evento associado, não é servido e segue a retenção por mtime como órfão.
+        dest = entry.name
+        for n in itertools.count(1):
+            try:
+                os.link(entry.path, self._snapshots / dest)
+                break
+            except FileExistsError:
+                dest = f"snapshot_legacy{n}_{entry.name.removeprefix('snapshot_')}"
+        os.unlink(entry.path)
+
+    def _open_snapshots_dir(self) -> int:
+        """Descritor da pasta snapshots/ real; falha com OSError se ela virou link."""
+        return os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def _write_snapshot(self, name: str, data: bytes) -> None:
+        if _DIR_FD_OK:
+            dir_fd = self._open_snapshots_dir()
+            try:
+                fd = os.open(name, _SNAPSHOT_WRITE_FLAGS, 0o600, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+        else:
+            if _is_redirected(self._snapshots):
+                raise OSError(errno.ELOOP, "snapshots/ redirecionada")
+            fd = os.open(self._snapshots / name, _SNAPSHOT_WRITE_FLAGS, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
 
     def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)
@@ -110,13 +182,14 @@ class AlarmManager:
         try:
             import cv2  # type: ignore[import-untyped]
             ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-            cam = event.camera_id or "unknown"
+            cam = _UNSAFE_NAME_CHARS.sub("_", event.camera_id or "unknown")
             name = f"snapshot_{ts}_{cam}_{event.kind.value}.jpg"
-            path = self._artifacts / name
-            if not cv2.imwrite(str(path), event.frame):
-                log.warning("snapshot_error", path=str(path), error="cv2.imwrite returned False")
+            ok, buf = cv2.imencode(".jpg", event.frame)
+            if not ok:
+                log.warning("snapshot_error", file=name, error="cv2.imencode returned False")
                 return None
-            log.info("snapshot_saved", path=str(path))
+            self._write_snapshot(name, buf.tobytes())
+            log.info("snapshot_saved", file=name)
             return name
         except Exception as exc:
             log.warning("snapshot_error", error=str(exc))
@@ -133,10 +206,99 @@ class AlarmManager:
             "message": event.message,
         }
         try:
-            with self._log_path.open("a", encoding="utf-8") as f:
+            with self._log_lock, self._log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception as exc:
             log.warning("event_log_error", error=str(exc))
+
+    def purge_older_than(self, cutoff_ts: float) -> None:
+        """Descarta snapshots (inclusive órfãos) e linhas JSONL anteriores a cutoff_ts."""
+        snapshots = self._purge_snapshots(cutoff_ts)
+        records = self._purge_event_log(cutoff_ts)
+        if snapshots or records:
+            log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
+
+    def _purge_snapshots(self, cutoff_ts: float) -> int:
+        if not _DIR_FD_OK:
+            # Sem dir_fd (ex.: Windows): recusa a raiz redirecionada e remove por caminho.
+            try:
+                redirected = _is_redirected(self._snapshots)
+            except OSError as exc:
+                log.warning("snapshot_purge_failed", error=type(exc).__name__)
+                return 0
+            if redirected:
+                log.warning("snapshot_purge_failed", error="RedirectedRoot")
+                return 0
+            return self._purge_snapshot_entries(
+                self._snapshots, lambda n: os.unlink(self._snapshots / n), cutoff_ts)
+        # O descritor com O_NOFOLLOW confina listagem e unlink à pasta real snapshots/.
+        try:
+            dir_fd = self._open_snapshots_dir()
+        except OSError as exc:
+            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+            return 0
+        try:
+            return self._purge_snapshot_entries(
+                dir_fd, lambda n: os.unlink(n, dir_fd=dir_fd), cutoff_ts)
+        finally:
+            os.close(dir_fd)
+
+    def _purge_snapshot_entries(self, target, unlink, cutoff_ts: float) -> int:
+        removed = 0
+        try:
+            with os.scandir(target) as entries:
+                for entry in entries:
+                    if not (
+                        SNAPSHOT_NAME_RE.fullmatch(entry.name)
+                        and entry.is_file(follow_symlinks=False)
+                    ):
+                        continue
+                    try:
+                        if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
+                            unlink(entry.name)
+                            removed += 1
+                    except OSError as exc:
+                        log.warning("snapshot_purge_failed", file=entry.name,
+                                    error=type(exc).__name__)
+        except OSError as exc:
+            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+        return removed
+
+    def _purge_event_log(self, cutoff_ts: float) -> int:
+        with self._log_lock:
+            if self._log_path.is_symlink() or not self._log_path.is_file():
+                return 0
+            kept: list[str] = []
+            removed = 0
+            try:
+                with self._log_path.open(encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if _record_ts(line) >= cutoff_ts:
+                            kept.append(line)
+                        else:
+                            removed += 1
+            except OSError as exc:
+                log.warning("event_log_purge_failed", error=type(exc).__name__)
+                return 0
+            if not removed:
+                return 0
+            try:
+                self._rewrite_event_log(kept)
+            except OSError as exc:
+                log.warning("event_log_purge_failed", error=type(exc).__name__)
+                return 0
+            return removed
+
+    def _rewrite_event_log(self, lines: list[str]) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self._artifacts, prefix=".events.jsonl.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            os.replace(tmp, self._log_path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
 
     def _init_sound(self) -> str:
         """Detecta o melhor backend de som disponível."""
@@ -161,3 +323,40 @@ class AlarmManager:
         log.warning("sound_backend", backend="terminal_beep",
                     hint="Instale pygame para alarme sonoro completo.")
         return "beep"
+
+
+def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
+    """Valida e provisiona a pasta de evidências e snapshots/ antes de qualquer gravação.
+
+    Devolve o caminho canônico: os pais seguem a resolução do sistema (inclusive `..`
+    depois de um link) e só o último componente é checado como link.
+    """
+    path = Path(artifacts_dir).absolute()
+    if path.name in ("", ".", ".."):
+        path = path.resolve()
+    else:
+        path = path.parent.resolve() / path.name
+    artifacts = _private_dir(path)
+    return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
+
+
+def _is_redirected(path: Path) -> bool:
+    """Link simbólico ou junção do Windows: a pasta resolve para outro lugar."""
+    return path.is_symlink() or path.resolve() != path.parent.resolve() / path.name
+
+
+def _private_dir(path: Path) -> Path:
+    """Cria a pasta de evidências só para o dono (0700) e recusa link ou não-diretório."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if _is_redirected(path) or not path.is_dir():
+        raise RuntimeError(f"pasta de evidências redirecionada ou inválida: {path.name}")
+    os.chmod(path, 0o700)
+    return path
+
+
+def _record_ts(line: str) -> float:
+    """Timestamp de uma linha JSONL; linhas ilegíveis contam como expiradas."""
+    try:
+        return datetime.fromisoformat(json.loads(line)["ts"]).timestamp()
+    except (ValueError, KeyError, TypeError):
+        return float("-inf")

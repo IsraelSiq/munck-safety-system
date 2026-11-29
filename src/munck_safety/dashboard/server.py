@@ -10,16 +10,15 @@ Endpoints:
   GET  /api/events?kind=X&...   → filtros: kind, severity, camera_id, zone_id
   GET  /api/summary             → contagens por kind/severity + recentes
   GET  /api/export.csv          → exportação CSV
-  GET  /snapshots/<file>        → serve snapshot de evidência
+  GET  /snapshots/<file>        → serve snapshot JPEG registrado em um evento
   GET  /camera/<id>/stream      → MJPEG stream da câmera (frames do YOLO)
   GET  /events/stream           → SSE stream de eventos em tempo real
 
-Acesso: somente rede local — não expor à internet.
+Acesso: somente loopback — sem autenticação nem TLS; não expor à rede.
 """
 from __future__ import annotations
 
 import json
-import mimetypes
 import queue
 import select
 import socket
@@ -32,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
+from munck_safety.alarm.manager import SNAPSHOT_DIRNAME, SNAPSHOT_NAME_RE
 from munck_safety.config import DashboardConfig, HealthConfig
 from munck_safety.dashboard.store import EventStore
 from munck_safety.logging_cfg import get_logger
@@ -93,7 +93,7 @@ _HTML = r"""<!DOCTYPE html>
 
 <div class="alarm-banner" id="alarm-banner">
   <span>🚨 <span id="alarm-msg">INTRUSÃO DETECTADA</span></span>
-  <button onclick="clearAlarm()">Reconhecer</button>
+  <button id="alarm-ack">Reconhecer</button>
 </div>
 
 <div class="cameras" id="cameras"></div>
@@ -187,14 +187,23 @@ function updateCamera(camId, {online, has_frame}) {
     : (has_frame ? 'Offline — última imagem recebida' : 'Offline — sem imagem recebida');
 }
 
+function textSpan(className, text) {
+  const span = document.createElement('span');
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
 function addLog(ts, type, msg, cam, track) {
   const list = document.getElementById('log-list');
   const div = document.createElement('div');
-  div.className = 'log-item ' + type;
-  div.innerHTML = '<span class="time">' + ts + '</span>' +
-    '<span class="badge">' + type + '</span>' +
-    '<span class="msg">' + (cam ? '[' + cam + '] ' : '') +
-    (track !== '' ? '#' + track + ' ' : '') + msg + '</span>';
+  div.className = 'log-item';
+  if (/^[A-Z_]+$/.test(type)) div.classList.add(type);
+  div.append(
+    textSpan('time', ts),
+    textSpan('badge', type),
+    textSpan('msg', (cam ? '[' + cam + '] ' : '') + (track !== '' ? '#' + track + ' ' : '') + msg),
+  );
   list.insertBefore(div, list.firstChild);
   while (list.children.length > MAX_LOG) list.removeChild(list.lastChild);
 }
@@ -228,6 +237,7 @@ function updateStats() {
   }).catch(() => {});
 }
 
+document.getElementById('alarm-ack').addEventListener('click', clearAlarm);
 connectSSE();
 setInterval(updateStats, 5000);
 updateStats(); // chama imediatamente — descobre câmeras e stats iniciais
@@ -358,6 +368,8 @@ sse_broker = SSEBroker()
 # ---------------------------------------------------------------------------
 
 MAX_PAGE_SIZE = 500
+_LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1"})
+_JPEG_MAGIC = b"\xff\xd8\xff"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -377,7 +389,9 @@ class _Handler(BaseHTTPRequestHandler):
         params = dict(urllib.parse.parse_qsl(parsed.query))
 
         try:
-            if path == "/" or path == "":
+            if not self._host_allowed():
+                self._send(403, b"Forbidden host", "text/plain")
+            elif path == "/" or path == "":
                 self._send_html(_HTML)
             elif path == "/api/summary":
                 data = self.store.summary()
@@ -423,6 +437,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(500, b"Internal server error", "text/plain")
             except Exception:
                 pass
+
+    def _host_allowed(self) -> bool:
+        """Aceita só Host local, bloqueando DNS rebinding contra o bind em loopback."""
+        try:
+            hostname = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        except ValueError:
+            return False
+        return hostname in _LOOPBACK_HOSTNAMES or hostname == self.cfg.host
 
     def _camera_status(self) -> dict[str, dict[str, bool]]:
         now = time.monotonic()
@@ -508,14 +530,26 @@ class _Handler(BaseHTTPRequestHandler):
             return default
 
     def _serve_snapshot(self, fname: str) -> None:
-        """Serve um snapshot garantindo que o caminho fique dentro de artifacts_dir."""
-        root = self.artifacts_dir.resolve()
-        target = (root / fname).resolve()
-        if root != target and root not in target.parents:
-            log.warning("snapshot_path_rejected", requested=fname)
+        """Serve só snapshots JPEG gravados pelo alarme e registrados em um evento."""
+        root = self.artifacts_dir / SNAPSHOT_DIRNAME
+        target = root / fname
+        if (
+            not SNAPSHOT_NAME_RE.fullmatch(fname)
+            or not self.store.has_snapshot(fname)
+            or target.is_symlink()
+            or not target.is_file()
+            or root.is_symlink()
+            or target.resolve().parent != self.artifacts_dir.resolve() / SNAPSHOT_DIRNAME
+        ):
+            log.warning("snapshot_rejected", requested=fname)
             self._send(404, b"Not found", "text/plain")
             return
-        self._serve_file(target)
+        body = target.read_bytes()
+        if not body.startswith(_JPEG_MAGIC):
+            log.warning("snapshot_rejected", requested=fname)
+            self._send(404, b"Not found", "text/plain")
+            return
+        self._send(200, body, "image/jpeg")
 
     def _send_html(self, html: str) -> None:
         self._send(200, html.encode(), "text/html; charset=utf-8")
@@ -523,13 +557,6 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_json(self, data: object) -> None:
         body = json.dumps(data, ensure_ascii=False, default=str).encode()
         self._send(200, body, "application/json; charset=utf-8")
-
-    def _serve_file(self, path: Path) -> None:
-        if not path.exists() or not path.is_file():
-            self._send(404, b"Not found", "text/plain")
-            return
-        mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        self._send(200, path.read_bytes(), mime)
 
     def _send(
         self,
@@ -541,6 +568,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
         if headers:
             for k, v in headers.items():
                 self.send_header(k, v)
@@ -600,8 +628,8 @@ class DashboardServer:
         )
         self._ping_thread.start()
 
-        log.info("dashboard_started", host=self._cfg.host, port=self._cfg.port,
-                 url=f"http://localhost:{self._cfg.port}")
+        host, port = self._server.server_address[:2]
+        log.info("dashboard_started", host=host, port=port, url=f"http://{host}:{port}")
 
     def _sse_ping_loop(self) -> None:
         while True:

@@ -30,8 +30,8 @@ def _free_port() -> int:
 @pytest.fixture
 def running_server(tmp_path):
     artifacts = tmp_path / "artifacts"
-    artifacts.mkdir()
-    (artifacts / "snap.jpg").write_bytes(b"jpeg-bytes")
+    (artifacts / "snapshots").mkdir(parents=True)
+    (artifacts / "snapshots" / "snapshot_valido.jpg").write_bytes(b"\xff\xd8\xffjpeg-bytes")
     (tmp_path / "secret.txt").write_text("conteudo sigiloso")
 
     store = EventStore(str(tmp_path / "events.db"), retention_days=7)
@@ -119,7 +119,7 @@ def test_summary_tracks_camera_health_and_keeps_last_frame(tmp_path):
 class TestSnapshotServing:
     def test_gravacao_falha_preserva_evento_sem_snapshot(self, snapshot_event, monkeypatch):
         alarm, event, _, store, _ = snapshot_event
-        monkeypatch.setattr(cv2, "imwrite", lambda path, frame: False)
+        monkeypatch.setattr(cv2, "imencode", lambda ext, frame: (False, None))
 
         with capture_logs() as logs:
             alarm.handle(event)
@@ -139,7 +139,7 @@ class TestSnapshotServing:
         item, = store.query()["items"]
         name = item["snapshot"]
         assert name
-        snapshot = artifacts / name
+        snapshot = artifacts / "snapshots" / name
         assert snapshot.is_file()
         with _get(cfg, f"/snapshots/{name}") as resp:
             assert resp.status == 200
@@ -147,10 +147,14 @@ class TestSnapshotServing:
             assert resp.read() == snapshot.read_bytes()
 
     def test_serve_snapshot_valido(self, running_server):
-        _, cfg, _ = running_server
-        resp = _get(cfg, "/snapshots/snap.jpg")
+        _, cfg, store = running_server
+        store.save(SafetyEvent(
+            kind=EventKind.INTRUSION_START, severity=Severity.CRITICAL,
+            camera_id="cam_a", track_id=1, zone_id="z1", message="m",
+        ), snapshot_path="snapshot_valido.jpg")
+        resp = _get(cfg, "/snapshots/snapshot_valido.jpg")
         assert resp.status == 200
-        assert resp.read() == b"jpeg-bytes"
+        assert resp.read() == b"\xff\xd8\xffjpeg-bytes"
 
     def test_path_traversal_rejeitado(self, running_server):
         _, cfg, _ = running_server

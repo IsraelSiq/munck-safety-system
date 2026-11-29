@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from os.path import isfile
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -147,8 +148,9 @@ class CameraCapture:
     def _open(self, source: int | str) -> Optional[cv2.VideoCapture]:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
-            log.warning("camera_open_failed",
-                        camera_id=self.cfg.camera_id, source=source)
+            # Nunca registrar a fonte bruta: URLs RTSP podem conter credenciais.
+            log.warning("camera_open_failed", camera_id=self.cfg.camera_id,
+                        source_kind=_source_kind(source))
             return None
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
@@ -182,3 +184,16 @@ class CameraCapture:
             return int(source)
         except ValueError:
             return source
+
+
+def _source_kind(source: int | str) -> str:
+    """Classifica a fonte para diagnóstico sem expor caminho, URL ou credenciais."""
+    if isinstance(source, int):
+        return "device"
+    try:
+        scheme = urlsplit(source).scheme.lower()
+    except ValueError:
+        return "unknown"
+    if len(scheme) > 1:
+        return f"url:{scheme}"
+    return "file"

@@ -183,6 +183,35 @@ mesmas posições. [Inicialização e parada][startup], [regra inativa][operatio
   [cartão da câmera][client],
   [rotas][routes], [operação][operation], [parada][stop], [contadores][stats].
 
+## Retenção, privacidade e encerramento
+
+- **Responsável e prazo:** quem conduz a rodada é o responsável pela pasta
+  `$DEMO` e a encerra no mesmo dia da demonstração. Nada dessa pasta sai da
+  máquina.
+- **Pasta privada:** o app cria `--evidence-dir` e `snapshots/` com `0700` e o
+  banco com `0600`, e recusa iniciar se uma delas for um link. Use uma pasta
+  nova por rodada, em disco local.
+- **Retenção automática:** `dashboard.retention_days` (mínimo 1, padrão 30) é
+  aplicado na partida, antes de o dashboard escutar, e depois a cada hora: apaga
+  eventos do SQLite (com `secure_delete` e checkpoint do WAL), os
+  `snapshot_*.jpg` vencidos de `snapshots/` (inclusive órfãos e os que versões
+  anteriores gravavam na raiz, movidos para `snapshots/` na partida; em colisão de
+  nome, o antigo entra como `snapshot_legacyN_*` e vence pelo próprio mtime) e as linhas
+  vencidas de `events.jsonl`. Links não são seguidos e falhas de descarte são
+  registradas só com o nome do arquivo e o tipo do erro.
+- **Encerramento da rodada:**
+  1. Pare o app com Ctrl+C e espere `system_stopped`; o encerramento trunca o
+     WAL. Confirme que `pgrep -f munck_safety.app` não retorna nada.
+  2. Confirme que não restam `events.db-wal` nem `events.db-shm` em `$DEMO/*/`;
+     se existirem, há processo com o banco aberto ou houve parada anormal:
+     confira o processo antes de apagar.
+  3. Apague a pasta da rodada: `rm -rf -- "$DEMO"` (banco, sidecars, JPGs e
+     JSONL).
+  4. Apague os `events.csv` baixados e qualquer captura, cópia ou gravação feita
+     durante a demonstração.
+  5. Guarde o clipe passado em `--source` fora de `$DEMO`; a limpeza do app
+     nunca o toca. Mantenha ou apague conforme a autorização de uso.
+
 ## Verificação na main
 
 SHA: `f4d3b8a14703170a42cb0bb3a244fc6acfe2f6c7`.

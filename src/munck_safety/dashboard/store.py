@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import sqlite3
 import threading
 import time
@@ -60,6 +61,10 @@ class EventStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._retention_days = retention_days
         self._lock = threading.Lock()
+        # Cria o banco já privado (0600) antes de o SQLite abri-lo.
+        os.close(os.open(self._path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                         0o600))
+        os.chmod(self._path, 0o600)
         self._init_db()
 
     # ------------------------------------------------------------------
@@ -90,13 +95,27 @@ class EventStore:
 
     def purge_old(self) -> int:
         """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
-        cutoff = time.time() - self._retention_days * 86400
+        cutoff = self._cutoff()
         with self._conn() as conn:
+            conn.execute("PRAGMA secure_delete=ON")
             cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
             removed = cur.rowcount
+        # Sempre: um checkpoint que um leitor bloqueou fica para o ciclo seguinte.
+        self._checkpoint_wal()
         if removed:
             log.info("events_purged", count=removed, retention_days=self._retention_days)
         return removed
+
+    def close(self) -> None:
+        """Encerramento: aplica e trunca o WAL; o SQLite remove os sidecars ao fechar."""
+        self._checkpoint_wal()
+
+    def _checkpoint_wal(self) -> None:
+        """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
+        with self._conn() as conn:
+            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            log.warning("wal_checkpoint_incomplete")
 
     # ------------------------------------------------------------------
     # Leitura / filtros
@@ -150,18 +169,30 @@ class EventStore:
             "page_size": page_size, "pages": pages,
         }
 
+    def has_snapshot(self, name: str) -> bool:
+        """True se algum evento registrado referencia este snapshot."""
+        with self._ro_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM events WHERE snapshot = ? AND ts >= ? LIMIT 1",
+                (name, self._cutoff()),
+            ).fetchone()
+        return row is not None
+
     def summary(self) -> dict:
         """Contagens agrupadas por kind e severity para o dashboard."""
+        cutoff = (self._cutoff(),)
         with self._ro_conn() as conn:
             by_kind = conn.execute(
-                "SELECT kind, COUNT(*) FROM events GROUP BY kind"
+                "SELECT kind, COUNT(*) FROM events WHERE ts >= ? GROUP BY kind", cutoff
             ).fetchall()
             by_severity = conn.execute(
-                "SELECT severity, COUNT(*) FROM events GROUP BY severity"
+                "SELECT severity, COUNT(*) FROM events WHERE ts >= ? GROUP BY severity",
+                cutoff,
             ).fetchall()
             recent = conn.execute(
                 """SELECT id, ts_iso, kind, severity, camera_id, zone_id, message
-                   FROM events ORDER BY ts DESC LIMIT 10"""
+                   FROM events WHERE ts >= ? ORDER BY ts DESC LIMIT 10""",
+                cutoff,
             ).fetchall()
         return {
             "by_kind": dict(by_kind),
@@ -199,12 +230,15 @@ class EventStore:
     # Helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
+    def _cutoff(self) -> float:
+        return time.time() - self._retention_days * 86400
+
     def _build_where(
-        kind, severity, camera_id, zone_id, since_ts, until_ts
+        self, kind, severity, camera_id, zone_id, since_ts, until_ts
     ) -> tuple[str, list]:
-        clauses = []
-        params: list = []
+        # Leituras nunca expõem eventos vencidos, mesmo antes de o purge rodar.
+        clauses = ["ts >= ?"]
+        params: list = [self._cutoff()]
         if kind:
             clauses.append("kind = ?")
             params.append(kind)
@@ -223,8 +257,7 @@ class EventStore:
         if until_ts is not None:
             clauses.append("ts <= ?")
             params.append(until_ts)
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        return where, params
+        return " WHERE " + " AND ".join(clauses), params
 
     def _init_db(self) -> None:
         with self._conn() as conn:
