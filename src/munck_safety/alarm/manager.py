@@ -18,7 +18,6 @@ import threading
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 from munck_safety.config import AlarmConfig
 from munck_safety.logging_cfg import get_logger
@@ -162,18 +161,14 @@ class AlarmManager:
     def _play_attention(self) -> None:
         """Alerta leve de atenção — Nível 1. Tom suave, uma vez."""
         if self._sound_backend == "winsound":
-            try:
+            with suppress(Exception):
                 import winsound
                 winsound.Beep(600, 150)   # 600 Hz, 150ms — discreto
-            except Exception:
-                pass
         elif self._sound_backend == "pygame":
-            try:
-                import pygame  # type: ignore[import-untyped]
+            with suppress(Exception):
+                import pygame  # type: ignore[import-untyped]  # noqa: F401
                 # Sem arquivo de som — apenas beep de terminal
                 print("\a", end="", flush=True)
-            except Exception:
-                pass
         # backend "beep": sem som para não inundar o terminal
 
     def _save_snapshot(self, event: SafetyEvent) -> str | None:
@@ -313,7 +308,7 @@ class AlarmManager:
 
         # Fallback: winsound (nativo no Windows, sem pip)
         try:
-            import winsound  # type: ignore[import-untyped]
+            import winsound  # type: ignore[import-untyped]  # noqa: F401
             log.info("sound_backend", backend="winsound")
             return "winsound"
         except ImportError:
@@ -332,10 +327,7 @@ def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
     depois de um link) e só o último componente é checado como link.
     """
     path = Path(artifacts_dir).absolute()
-    if path.name in ("", ".", ".."):
-        path = path.resolve()
-    else:
-        path = path.parent.resolve() / path.name
+    path = path.resolve() if path.name in ("", ".", "..") else path.parent.resolve() / path.name
     artifacts = _private_dir(path)
     return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
 

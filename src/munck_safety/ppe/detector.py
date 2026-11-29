@@ -18,7 +18,6 @@ Estratégia de fallback:
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 import numpy as np
 
@@ -139,10 +138,11 @@ class PPEDetector:
                 continue
             detected: dict[PPEItem, float] = {}
             for ppe_item, ppe_bbox, conf in ppe_boxes:
-                if _iou(det.bbox, ppe_bbox) > 0.1:
-                    # Mantém maior confiança se item aparecer mais de uma vez
-                    if ppe_item not in detected or conf > detected[ppe_item]:
-                        detected[ppe_item] = conf
+                # Mantém maior confiança se item aparecer mais de uma vez
+                if _iou(det.bbox, ppe_bbox) > 0.1 and (
+                    ppe_item not in detected or conf > detected[ppe_item]
+                ):
+                    detected[ppe_item] = conf
             result_list.append(PPEDetection(
                 camera_id=camera_id,
                 track_id=det.track_id,
@@ -153,7 +153,7 @@ class PPEDetector:
 
         return result_list
 
-    def _load_model(self, model_path: str) -> Optional[object]:
+    def _load_model(self, model_path: str) -> object | None:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)

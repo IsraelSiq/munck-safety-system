@@ -14,15 +14,20 @@ Mecanismos:
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional
 
 from shapely.geometry import Point, Polygon
 
 from munck_safety.config import RulesConfig, ZoneConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
-    Detection, EventKind, SafetyEvent, Severity, Zone, ZoneLevel,
+    Detection,
+    EventKind,
+    SafetyEvent,
+    Severity,
+    Zone,
+    ZoneLevel,
 )
 
 log = get_logger(__name__)
@@ -52,7 +57,7 @@ class RulesEngine:
         self,
         cfg: RulesConfig,
         zones: list[ZoneConfig],
-        on_event: Optional[EventCallback] = None,
+        on_event: EventCallback | None = None,
     ) -> None:
         self._cfg = cfg
         self._on_event = on_event
@@ -87,7 +92,7 @@ class RulesEngine:
         self,
         detections: list[Detection],
         camera_id: str,
-        frame: Optional[object] = None,
+        frame: object | None = None,
     ) -> dict[str, set[int]]:
         """
         Processa detecções de um frame de uma câmera.
@@ -139,7 +144,7 @@ class RulesEngine:
         state: _TrackState,
         zone: Zone,
         camera_id: str,
-        frame: Optional[object],
+        frame: object | None,
     ) -> None:
         state.outside_count = 0
         state.confirm_count += 1
@@ -181,7 +186,7 @@ class RulesEngine:
         state: _TrackState,
         zone: Zone,
         camera_id: str,
-        frame: Optional[object],
+        frame: object | None,
     ) -> None:
         state.confirm_count = 0
         if not state.active:

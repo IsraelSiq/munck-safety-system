@@ -3,7 +3,6 @@ Testes de integração config Fase 2 — EPI e dashboard.
 """
 from __future__ import annotations
 
-import pytest
 from munck_safety.config import Config
 
 

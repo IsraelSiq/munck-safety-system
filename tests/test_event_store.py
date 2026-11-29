@@ -6,7 +6,6 @@ Validam persistência, filtros, paginação, exportação CSV e purge.
 from __future__ import annotations
 
 import time
-import tempfile
 from pathlib import Path
 
 import pytest

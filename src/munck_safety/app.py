@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import signal
 import sqlite3
-import sys
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -232,7 +231,9 @@ def main(argv=None) -> int:
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
                 if dashboard:
-                    _push_frame_to_dashboard(dashboard, frame.image, frame.camera_id, detections, cfg)
+                    _push_frame_to_dashboard(
+                        dashboard, frame.image, frame.camera_id, detections, cfg
+                    )
 
                 # --- Detecção e monitoramento de EPI ---
                 if ppe_detector is not None and detections:
@@ -299,7 +300,9 @@ def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) 
     alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
-def _push_frame_to_dashboard(dashboard, image, camera_id: str, detections: list, cfg: Config) -> None:
+def _push_frame_to_dashboard(
+    dashboard, image, camera_id: str, detections: list, cfg: Config
+) -> None:
     """Codifica frame com anotações como JPEG e envia ao dashboard para MJPEG."""
     try:
         import cv2
@@ -330,6 +333,7 @@ def _render_preview(frame, detections: list, cfg: Config) -> None:
     try:
         import cv2  # type: ignore[import-untyped]
         import numpy as np
+
         from munck_safety.camera.capture import Frame as CamFrame
 
         if not isinstance(frame, CamFrame):

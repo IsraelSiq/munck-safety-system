@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import json
-import tempfile
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from munck_safety.config import Config
-from munck_safety.models import BoundingBox, Detection, Zone
-
+from munck_safety.models import BoundingBox, Zone
 
 # ---------------------------------------------------------------------------
 # Config
@@ -42,13 +40,13 @@ class TestConfig:
     def test_zona_com_camera_inexistente_falha(self):
         data = self._minimal_config()
         data["zones"][0]["camera_id"] = "cam_inexistente"
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError, match="referencia camera_id 'cam_inexistente'"):
             Config.from_dict(data)
 
     def test_zona_com_menos_de_3_pontos_falha(self):
         data = self._minimal_config()
         data["zones"][0]["points"] = [{"x": 0.1, "y": 0.1}, {"x": 0.9, "y": 0.9}]
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError, match="Uma zona precisa de ao menos 3 pontos"):
             Config.from_dict(data)
 
     def test_camera_id_duplicado_falha(self):
