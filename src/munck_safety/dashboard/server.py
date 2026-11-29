@@ -255,11 +255,6 @@ function connectSSE() {
 
   eventSource.onopen = () => {
     setSSEState('connected');
-    activeIntrusions.clear();
-    activeAttentions.clear();
-    acknowledgedCritical = false;
-    acknowledgedAttention = false;
-    renderAlerts();
     updateStats();
   };
 
@@ -419,6 +414,11 @@ function handleEvent(ev) {
   const ts = (ev.ts || ev.timestamp || new Date().toISOString()).replace('T', ' ').slice(0, 19);
   const alreadySeen = ev.id != null && seenEventIds.has(ev.id);
   if (ev.id != null) seenEventIds.add(ev.id);
+
+  if (ev.is_replay) {
+    if (!alreadySeen) addLog(ts, type, msg, cam, track);
+    return;
+  }
 
   if (type === 'INTRUSION_START') {
     if (!alreadySeen) {
@@ -589,7 +589,10 @@ function updateStats() {
     (h ? h + 'h ' : '') + (m ? m + 'm ' : '') + s + 's';
   fetch('/api/summary').then(r => r.json()).then(d => {
     const i = d.by_kind && d.by_kind['INTRUSION_START'];
-    if (i !== undefined) document.getElementById('s-intrusions').textContent = i;
+    if (i !== undefined) {
+      intrusions = i;
+      document.getElementById('s-intrusions').textContent = i;
+    }
     document.getElementById('status').textContent =
       'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
     d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
@@ -766,6 +769,7 @@ class _Handler(BaseHTTPRequestHandler):
     set_operation_active: Callable[[bool], bool] | None = None
     get_active_alerts: Callable[[], list[dict[str, object]]] | None = None
     sse_stop: threading.Event | None = None
+    mutations_closed: threading.Event | None = None
     control_token: str = ""
     track_handler: Callable[[], Iterator[None]] | None = None
     timeout = REQUEST_TIMEOUT_S
@@ -843,7 +847,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         try:
-            if self.sse_stop is not None and self.sse_stop.is_set():
+            if (self.sse_stop is not None and self.sse_stop.is_set()) or (
+                self.mutations_closed is not None and self.mutations_closed.is_set()
+            ):
                 self._send(503, b"Server shutting down", "text/plain")
                 return
             if not self._host_allowed():
@@ -862,7 +868,11 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict) or not isinstance(payload.get("active"), bool):
                 self._send(400, b"Invalid payload", "text/plain")
                 return
-            active = bool(self.set_operation_active(payload["active"]))
+            try:
+                active = bool(self.set_operation_active(payload["active"]))
+            except RuntimeError:
+                self._send(503, b"Server shutting down", "text/plain")
+                return
             self._send_json({"operation_active": active})
         except TimeoutError:
             with suppress(Exception):
@@ -873,32 +883,37 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(500, b"Internal server error", "text/plain")
 
     def _same_origin_post(self) -> bool:
-        """Exige JSON, Origin exato, Fetch Metadata same-origin e token da sessão."""
+        """Exige JSON, Fetch Metadata same-origin, Origin igual ao Host:porta e token."""
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
             return False
         sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if sec_fetch and sec_fetch != "same-origin":
+        if sec_fetch != "same-origin":
             return False
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
             return False
         try:
-            parsed = urllib.parse.urlsplit(origin)
-            origin_port = parsed.port
+            parsed_origin = urllib.parse.urlsplit(origin)
+            origin_port = parsed_origin.port
+            parsed_host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}")
+            host_port = parsed_host.port
         except ValueError:
             return False
         server_port = self.server.server_address[1]
-        if parsed.scheme != "http" or parsed.path or parsed.query or parsed.fragment:
+        if (
+            parsed_origin.scheme != "http"
+            or parsed_origin.path
+            or parsed_origin.query
+            or parsed_origin.fragment
+        ):
             return False
-        if parsed.hostname not in _LOOPBACK_HOSTNAMES and parsed.hostname != self.cfg.host:
+        if not parsed_host.hostname or parsed_origin.hostname != parsed_host.hostname:
             return False
-        if (origin_port or 80) != server_port:
+        if (origin_port or 80) != server_port or (host_port or 80) != server_port:
             return False
         token = (self.headers.get("X-Dashboard-Token") or "").strip()
-        if not self.control_token or not secrets.compare_digest(token, self.control_token):
-            return False
-        return True
+        return bool(self.control_token) and secrets.compare_digest(token, self.control_token)
 
     def _read_json_body(self) -> object | None:
         raw_len = self.headers.get("Content-Length")
@@ -1092,6 +1107,7 @@ class DashboardServer:
         self._get_active_alerts = get_active_alerts
         self._control_token = secrets.token_urlsafe(24)
         self._sse_stop = threading.Event()
+        self._mutations_closed = threading.Event()
         self._handlers_cond = threading.Condition()
         self._active_handlers = 0
         self._server: Optional[ThreadingHTTPServer] = None
@@ -1115,7 +1131,9 @@ class DashboardServer:
         set_op = self._set_operation_active
         get_alerts = self._get_active_alerts
         self._sse_stop = threading.Event()
+        self._mutations_closed = threading.Event()
         stop_event = self._sse_stop
+        mutations_closed_event = self._mutations_closed
         token = self._control_token
         tracker = self._track_handler
 
@@ -1130,6 +1148,7 @@ class DashboardServer:
             set_operation_active = None if set_op is None else staticmethod(set_op)
             get_active_alerts = None if get_alerts is None else staticmethod(get_alerts)
             sse_stop = stop_event
+            mutations_closed = mutations_closed_event
             control_token = token
             track_handler = staticmethod(tracker)
 
@@ -1166,7 +1185,12 @@ class DashboardServer:
         """Atualiza o frame JPEG de uma câmera para MJPEG streaming."""
         self._frames.put(camera_id, jpeg_bytes)
 
+    def begin_shutdown(self) -> None:
+        """Bloqueia mutações HTTP imediatamente antes de encerrar câmeras e motor."""
+        self._mutations_closed.set()
+
     def stop(self) -> None:
+        self._mutations_closed.set()
         self._sse_stop.set()
         if self._server:
             sse_broker.wake_all()
@@ -1185,7 +1209,7 @@ class DashboardServer:
                 self._ping_thread.join(timeout=5.0)
             self._ping_thread = None
         with self._handlers_cond:
-            deadline = time.monotonic() + 3.0
+            deadline = time.monotonic() + REQUEST_TIMEOUT_S + 1.0
             while self._active_handlers > 0:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

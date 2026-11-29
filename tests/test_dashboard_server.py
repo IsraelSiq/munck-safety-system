@@ -498,6 +498,11 @@ class TestOperationControl:
             }
             for extra_headers in [
                 {"X-Dashboard-Token": server._control_token},  # sem Origin
+                {
+                    "Origin": f"http://127.0.0.1:{cfg.port}",
+                    "X-Dashboard-Token": server._control_token,
+                },  # sem Sec-Fetch-Site
+                {**base, "Origin": f"http://localhost:{cfg.port}"},  # Origin != Host
                 {**base, "Origin": "https://evil.example"},
                 {**base, "Origin": f"http://127.0.0.1:{cfg.port + 1}"},
                 {**base, "Origin": "null"},
@@ -512,6 +517,31 @@ class TestOperationControl:
                     cfg, b'{"active": false}', headers=extra_headers
                 )
                 assert status == 403, extra_headers
+            assert toggled == []
+        finally:
+            server.stop()
+
+    def test_returns_503_after_begin_shutdown(self, tmp_path):
+        store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+        cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+        toggled = []
+        server = DashboardServer(
+            store,
+            cfg,
+            str(tmp_path),
+            get_operation_active=lambda: True,
+            set_operation_active=lambda v: (toggled.append(v), v)[1],
+        )
+        server.start()
+        try:
+            server.begin_shutdown()
+            headers = {
+                "Origin": f"http://127.0.0.1:{cfg.port}",
+                "Sec-Fetch-Site": "same-origin",
+                "X-Dashboard-Token": server._control_token,
+            }
+            status, _ = _post_operation(cfg, b'{"active": false}', headers=headers)
+            assert status == 503
             assert toggled == []
         finally:
             server.stop()
@@ -621,26 +651,28 @@ results.camOfflineNoFrame = {
 esInstance.onerror();
 results.sseDisconnected = snapshot();
 
-// Replay ao reconectar: reconstroi intrusao ativa e limpa alertas ja encerrados
+// Replay historico nao deve alterar banner, badge ou contador; estado atual vem do servidor
+const logsBeforeReplay = d.getElementById('log-list').children.length;
 esInstance.onopen();
 w.handleEvent({
   id: 901, is_replay: true, kind: 'INTRUSION_START',
   camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
   message: 'PERIGO IMINENTE: pessoa #9',
 });
-results.replayActive = snapshot();
-esInstance.onopen();
 w.handleEvent({
-  id: 901, is_replay: true, kind: 'INTRUSION_START',
-  camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
-  message: 'PERIGO IMINENTE: pessoa #9',
+  id: 903, is_replay: true, kind: 'OPERATION_START',
+  message: 'Operacao iniciada.',
 });
-w.handleEvent({
-  id: 902, is_replay: true, kind: 'INTRUSION_END',
-  camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9,
-  message: 'Perigo encerrado: pessoa #9',
-});
-results.replayEnded = snapshot();
+results.replayIgnoredForLiveState = snapshot();
+results.replayLogAdded = d.getElementById('log-list').children.length - logsBeforeReplay;
+
+// Sincronizacao do servidor via /api/summary reconstroi alertas ativos
+w.syncActiveAlerts([
+  {kind: 'INTRUSION_START', camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9},
+]);
+results.syncedActive = snapshot();
+w.syncActiveAlerts([]);
+results.syncedCleared = snapshot();
 
 // Reconhecer intrusao nao deve ocultar novo alerta de atencao
 w.handleEvent({
@@ -723,13 +755,16 @@ def test_dashboard_dom_state_transitions():
     assert "SSE desconectado" in r["sseDisconnected"]["connText"]
     assert r["sseDisconnected"]["sseShow"] is True
 
-    assert "show" in r["replayActive"]["bannerClass"]
-    assert "critical" in r["replayActive"]["bannerClass"]
-    assert "Pessoa #9" in r["replayActive"]["bannerMsg"]
-    assert r["replayActive"]["intrusions"] == "3"
+    assert "show" not in r["replayIgnoredForLiveState"]["bannerClass"]
+    assert "Operação inativa" in r["replayIgnoredForLiveState"]["opBadge"]
+    assert r["replayIgnoredForLiveState"]["intrusions"] == "2"
+    assert r["replayLogAdded"] == 2
 
-    assert "show" not in r["replayEnded"]["bannerClass"]
-    assert r["replayEnded"]["intrusions"] == "3"
+    assert "show" in r["syncedActive"]["bannerClass"]
+    assert "critical" in r["syncedActive"]["bannerClass"]
+    assert "Pessoa #9" in r["syncedActive"]["bannerMsg"]
+
+    assert "show" not in r["syncedCleared"]["bannerClass"]
 
     assert "show" in r["newAttentionAfterAckedIntrusion"]["bannerClass"]
     assert "attention" in r["newAttentionAfterAckedIntrusion"]["bannerClass"]

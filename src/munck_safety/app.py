@@ -18,7 +18,7 @@ import time
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 from munck_safety.alarm import AlarmManager, prepare_evidence_dir
 from munck_safety.camera import CameraCapture
@@ -122,13 +122,18 @@ def main(argv=None) -> int:
 
     # --- Motor de regras de intrusão ---
     engine = RulesEngine(cfg.rules, cfg.zones, on_event=_alarm_handle_with_sse)
+    op_lock = Lock()
+    shutting_down = False
 
     def _get_operation_active() -> bool:
         return engine.operation_active
 
     def _set_operation_active(active: bool) -> bool:
-        engine.operation_active = active
-        return engine.operation_active
+        with op_lock:
+            if shutting_down:
+                raise RuntimeError("Server shutting down")
+            engine.operation_active = active
+            return engine.operation_active
 
     captures: list[CameraCapture] = []
     try:
@@ -140,7 +145,9 @@ def main(argv=None) -> int:
                 store, cfg.dashboard, cfg.alarm.artifacts_dir,
                 camera_healths=camera_healths, health_cfg=cfg.health,
                 get_operation_active=_get_operation_active,
-                set_operation_active=_set_operation_active,
+                set_operation_active=(
+                    _set_operation_active if cfg.dashboard.allow_operation_toggle else None
+                ),
                 get_active_alerts=engine.active_alerts,
             )
             dashboard.start()
@@ -285,6 +292,10 @@ def main(argv=None) -> int:
         log.info("shutdown_requested", signal="KeyboardInterrupt")
     finally:
         log.info("shutting_down")
+        if dashboard and hasattr(dashboard, "begin_shutdown"):
+            dashboard.begin_shutdown()
+        with op_lock:
+            shutting_down = True
         for cap in captures:
             cap.stop()
         engine.operation_active = False

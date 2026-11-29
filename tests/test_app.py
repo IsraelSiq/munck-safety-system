@@ -102,7 +102,7 @@ def test_main_wires_evidence_dir_to_components(
         assert list(camera_healths) == [camera.camera_id for camera in poc_config.cameras]
         assert health_cfg is poc_config.health
         assert callable(get_operation_active)
-        assert callable(set_operation_active)
+        assert set_operation_active is None
         assert callable(get_active_alerts)
         observed["dashboard_artifacts"] = artifacts_dir
         return dashboard
@@ -518,6 +518,65 @@ def test_main_emits_operation_end_if_interrupted_during_startup(
     assert "OPERATION_END" in events
     assert events.index("OPERATION_END") < events.index("DASHBOARD_STOP")
     assert events.index("OPERATION_END") < events.index("STORE_CLOSE")
+
+
+@pytest.mark.parametrize("allow_toggle", [False, True])
+def test_main_operation_toggle_opt_in_and_blocked_on_shutdown(
+    poc_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_toggle: bool,
+) -> None:
+    """Controle de operacao no dashboard exige opt-in e recusa mutacoes apos shutdown."""
+    poc_config.dashboard.enabled = True
+    poc_config.dashboard.allow_operation_toggle = allow_toggle
+    events: list[str] = []
+    captured: dict[str, object] = {}
+
+    store = Mock()
+    store.close.side_effect = lambda: events.append("STORE_CLOSE")
+    dashboard = Mock()
+    dashboard.begin_shutdown.side_effect = lambda: events.append("BEGIN_SHUTDOWN")
+    dashboard.stop.side_effect = lambda: events.append("DASHBOARD_STOP")
+    alarm = Mock()
+    alarm.handle.side_effect = lambda event: (events.append(event.kind.value), len(events))[1]
+
+    def fake_dashboard(*args, **kwargs):
+        captured["set_operation_active"] = kwargs.get("set_operation_active")
+        return dashboard
+
+    def stop_before_loop(sig, handler) -> None:
+        if sig == app.signal.SIGINT:
+            handler(sig, None)
+
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: poc_config), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: store)
+    monkeypatch.setattr(app, "DashboardServer", fake_dashboard)
+    monkeypatch.setattr(app, "AlarmManager", lambda *args, **kwargs: alarm)
+    monkeypatch.setattr(app, "HealthMonitor", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "PersonDetector", lambda **kwargs: Mock(available=True))
+    monkeypatch.setattr(app, "PPEMonitor", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "CameraCapture", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app.signal, "signal", stop_before_loop)
+
+    assert app.main(["--config", "unused.json", "--operation-active"]) == 0
+    assert events.index("BEGIN_SHUTDOWN") < events.index("OPERATION_END")
+    assert events.index("OPERATION_END") < events.index("DASHBOARD_STOP")
+
+    setter = captured["set_operation_active"]
+    if allow_toggle:
+        assert callable(setter)
+        with pytest.raises(RuntimeError):
+            setter(True)
+    else:
+        assert setter is None
+
+
+def test_demo_profile_opts_in_to_operation_toggle_while_default_stays_disabled() -> None:
+    assert Config.from_file("config/demo.json").dashboard.allow_operation_toggle is True
+    assert Config.from_file("config/example.json").dashboard.allow_operation_toggle is False
 
 
 def _scalar(value: float) -> SimpleNamespace:
