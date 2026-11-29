@@ -1,0 +1,12 @@
+# SHA-256 dos 4 vídeos do Blender (mantidos fora do Git em videos/blender/)
+# Uso: sha256sum --check scripts/blender-4cameras-checksums.txt
+#
+# Mapeamento dos arquivos originais:
+#   WhatsApp Video 2026-11-27 at 01.36.38.mp4     -> videos/blender/cam_frente_esq.mp4
+#   WhatsApp Video 2026-11-27 at 01.36.38 (1).mp4 -> videos/blender/cam_frente_dir.mp4
+#   WhatsApp Video 2026-11-27 at 01.36.38 (2).mp4 -> videos/blender/cam_tras_esq.mp4
+#   WhatsApp Video 2026-11-27 at 01.36.38 (3).mp4 -> videos/blender/cam_tras_dir.mp4
+e8013c5be5db28112dcb85eb421bffb19d7c4cb6f360d4e36c9b7e95e620e38a  videos/blender/cam_frente_esq.mp4
+24d6d8f11969b6d298d68c177ce6b949a582926acd191ed1633cd79d5c623def  videos/blender/cam_frente_dir.mp4
+ec381fa55e577b75c7ec6a81c4f25d4ccca81e67bbb48fbea9b59e9dd0d92306  videos/blender/cam_tras_esq.mp4
+47d58538000e4bd7e146fb3a8b1ca70c1904012bbe8ded558ef241f67dc7e902  videos/blender/cam_tras_dir.mp4
