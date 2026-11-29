@@ -104,12 +104,6 @@ def main(argv=None) -> int:
     _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
     dashboard: DashboardServer | None = None
-    if cfg.dashboard.enabled:
-        dashboard = DashboardServer(
-            store, cfg.dashboard, cfg.alarm.artifacts_dir,
-            camera_healths=camera_healths, health_cfg=cfg.health,
-        )
-        dashboard.start()
 
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
         event_id = alarm.handle(event)
@@ -126,10 +120,26 @@ def main(argv=None) -> int:
                     "message": event.message,
                 })
 
-    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
-
     # --- Motor de regras de intrusão ---
     engine = RulesEngine(cfg.rules, cfg.zones, on_event=_alarm_handle_with_sse)
+
+    def _get_operation_active() -> bool:
+        return engine.operation_active
+
+    def _set_operation_active(active: bool) -> bool:
+        engine.operation_active = active
+        return engine.operation_active
+
+    if cfg.dashboard.enabled:
+        dashboard = DashboardServer(
+            store, cfg.dashboard, cfg.alarm.artifacts_dir,
+            camera_healths=camera_healths, health_cfg=cfg.health,
+            get_operation_active=_get_operation_active,
+            set_operation_active=_set_operation_active,
+        )
+        dashboard.start()
+
+    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
     engine.operation_active = args.operation_active
 
     # --- Detector de pessoas ---
@@ -276,6 +286,7 @@ def main(argv=None) -> int:
         log.info("shutting_down")
         for cap in captures:
             cap.stop()
+        engine.operation_active = False
         if dashboard:
             dashboard.stop()
         store.close()

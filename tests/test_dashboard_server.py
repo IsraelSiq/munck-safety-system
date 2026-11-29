@@ -1,8 +1,11 @@
 """Testes do DashboardServer: path traversal, paginacao e shutdown."""
 from __future__ import annotations
 
+import http.client
 import json
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -275,6 +278,12 @@ class TestShutdown:
         finally:
             second.stop()
 
+    def test_stop_encerra_stream_sse_imediatamente(self, running_server):
+        server, cfg, _ = running_server
+        with _get(cfg, "/events/stream", timeout=2) as stream:
+            server.stop()
+            assert stream.read() == b""
+
 
 def _read_mjpeg_headers(response) -> None:
     assert response.readline() == b"--frame\r\n"
@@ -368,3 +377,280 @@ class TestMjpeg:
         with _get(cfg, "/camera/no-frame/stream", timeout=1) as response:
             server.stop()
             assert response.read() == b""
+
+
+def _post_operation(
+    cfg: DashboardConfig,
+    body: bytes,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection(cfg.host, cfg.port, timeout=5)
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    conn.request("POST", "/api/operation", body=body, headers=req_headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, data
+
+
+class TestOperationControl:
+    def test_summary_and_toggle_endpoint(self, tmp_path):
+        store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+        cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+        state = {"active": True}
+
+        def set_active(value: bool) -> bool:
+            state["active"] = value
+            return state["active"]
+
+        server = DashboardServer(
+            store,
+            cfg,
+            str(tmp_path),
+            get_operation_active=lambda: state["active"],
+            set_operation_active=set_active,
+        )
+        server.start()
+        try:
+            with _get(cfg, "/api/summary") as resp:
+                summary = json.load(resp)
+            assert summary["operation_active"] is True
+            assert summary["operation_toggleable"] is True
+
+            status, body = _post_operation(
+                cfg,
+                json.dumps({"active": False}).encode(),
+                headers={"Origin": f"http://127.0.0.1:{cfg.port}", "Sec-Fetch-Site": "same-origin"},
+            )
+            assert status == 200
+            assert json.loads(body) == {"operation_active": False}
+            assert state["active"] is False
+
+            status, body = _post_operation(cfg, json.dumps({"active": True}).encode())
+            assert status == 200
+            assert json.loads(body) == {"operation_active": True}
+            assert state["active"] is True
+        finally:
+            server.stop()
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b"{}",
+            b'{"active": 1}',
+            b'{"active": "false"}',
+            b"not-json",
+            b'{"a":"' + b"x" * 300 + b'"}',
+        ],
+    )
+    def test_rejects_invalid_payloads(self, tmp_path, payload):
+        store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+        cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+        server = DashboardServer(
+            store,
+            cfg,
+            str(tmp_path),
+            get_operation_active=lambda: False,
+            set_operation_active=lambda v: v,
+        )
+        server.start()
+        try:
+            status, _ = _post_operation(cfg, payload)
+            assert status == 400
+        finally:
+            server.stop()
+
+    def test_rejects_cross_origin_and_non_json_csrf(self, tmp_path):
+        store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+        cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+        toggled = []
+        server = DashboardServer(
+            store,
+            cfg,
+            str(tmp_path),
+            get_operation_active=lambda: True,
+            set_operation_active=lambda v: (toggled.append(v), v)[1],
+        )
+        server.start()
+        try:
+            for extra_headers in [
+                {"Origin": "https://evil.example"},
+                {"Origin": f"http://127.0.0.1:{cfg.port + 1}"},
+                {"Sec-Fetch-Site": "cross-site"},
+                {"Content-Type": "text/plain"},
+                {"Host": "evil.example"},
+            ]:
+                status, _ = _post_operation(
+                    cfg, b'{"active": false}', headers=extra_headers
+                )
+                assert status == 403, extra_headers
+            assert toggled == []
+        finally:
+            server.stop()
+
+    def test_returns_409_when_unwired(self, running_server):
+        _, cfg, _ = running_server
+        status, _ = _post_operation(cfg, b'{"active": false}')
+        assert status == 409
+
+
+_DASHBOARD_STATE_HARNESS = r"""
+const { JSDOM } = require('jsdom');
+const html = require('fs').readFileSync(0, 'utf8');
+let esInstance = null;
+const dom = new JSDOM(html, {
+  runScripts: 'dangerously',
+  beforeParse(w) {
+    w.EventSource = class {
+      constructor() {
+        this.listeners = {};
+        esInstance = this;
+      }
+      addEventListener(name, cb) { this.listeners[name] = cb; }
+      close() { this.closed = true; }
+    };
+    w.fetch = () => new Promise(() => {});
+    w.setInterval = () => 0;
+  },
+});
+const w = dom.window, d = w.document;
+
+function snapshot() {
+  const banner = d.getElementById('alarm-banner');
+  const card = d.getElementById('cam-cam_0');
+  const sse = d.getElementById('sse-banner');
+  return {
+    connText: d.getElementById('conn-status').textContent,
+    sseShow: sse.classList.contains('show'),
+    bannerClass: banner.className,
+    bannerMsg: d.getElementById('alarm-msg').textContent,
+    intrusions: d.getElementById('s-intrusions').textContent,
+    opShow: d.getElementById('op-controls').classList.contains('show'),
+    opBadge: d.getElementById('op-badge').textContent,
+    cardClass: card ? card.className : null,
+    cardPill: card ? card.querySelector('.cam-pill').textContent : null,
+    cardStatus: card ? card.querySelector('.cam-status').textContent : null,
+    cardOverlayShow: card ? card.querySelector('.cam-overlay').classList.contains('show') : null,
+    cardOverlayText: card ? card.querySelector('.cam-overlay').textContent : null,
+  };
+}
+
+const results = {};
+
+esInstance.onopen();
+w.handleEvent({kind: 'OPERATION_START', message: 'Operacao iniciada.'});
+w.updateCamera('cam_0', {online: true, has_frame: true});
+results.healthy = snapshot();
+
+w.handleEvent({
+  kind: 'ATTENTION_START', camera_id: 'cam_0', zone_id: 'zona_atencao',
+  track_id: 1, message: 'Atencao: pessoa #1',
+});
+results.n1 = snapshot();
+
+w.handleEvent({
+  kind: 'INTRUSION_START', camera_id: 'cam_0', zone_id: 'zona_perigo',
+  track_id: 1, message: 'PERIGO IMINENTE: pessoa #1',
+});
+results.n2 = snapshot();
+
+w.handleEvent({
+  kind: 'INTRUSION_END', camera_id: 'cam_0', zone_id: 'zona_perigo',
+  track_id: 1, message: 'Perigo encerrado: pessoa #1',
+});
+results.afterN2Exit = snapshot();
+
+w.handleEvent({
+  kind: 'ATTENTION_END', camera_id: 'cam_0', zone_id: 'zona_atencao',
+  track_id: 1, message: 'Atencao encerrada: pessoa #1',
+});
+results.afterN1Exit = snapshot();
+
+w.handleEvent({
+  kind: 'INTRUSION_START', camera_id: 'cam_0', zone_id: 'zona_perigo',
+  track_id: 2, message: 'PERIGO IMINENTE: pessoa #2',
+});
+w.handleEvent({kind: 'OPERATION_END', message: 'Operacao encerrada.'});
+results.afterOpEnd = snapshot();
+
+w.updateCamera('cam_0', {online: false, has_frame: true});
+results.camOfflineWithFrame = snapshot();
+
+w.updateCamera('cam_1', {online: false, has_frame: false});
+const c1 = d.getElementById('cam-cam_1');
+results.camOfflineNoFrame = {
+  cardClass: c1.className,
+  cardPill: c1.querySelector('.cam-pill').textContent,
+  cardStatus: c1.querySelector('.cam-status').textContent,
+  cardOverlayShow: c1.querySelector('.cam-overlay').classList.contains('show'),
+};
+
+esInstance.onerror();
+results.sseDisconnected = snapshot();
+
+console.log(JSON.stringify(results));
+"""
+
+
+def test_dashboard_dom_state_transitions():
+    node = shutil.which("node")
+    if node is None or subprocess.run(
+        [node, "-e", "require('jsdom')"], capture_output=True, check=False
+    ).returncode:
+        pytest.skip("node + jsdom indisponíveis (NODE_PATH)")
+
+    out = subprocess.run(
+        [node, "-e", _DASHBOARD_STATE_HARNESS],
+        input=dashboard_server._HTML,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    r = json.loads(out)
+
+    assert "SSE conectado" in r["healthy"]["connText"]
+    assert r["healthy"]["sseShow"] is False
+    assert "healthy" in r["healthy"]["cardClass"]
+    assert r["healthy"]["cardPill"] == "Saudável"
+    assert "Vídeo saudável" in r["healthy"]["cardStatus"]
+    assert r["healthy"]["cardOverlayShow"] is False
+    assert "Operação ativa" in r["healthy"]["opBadge"]
+
+    assert "show" in r["n1"]["bannerClass"] and "attention" in r["n1"]["bannerClass"]
+    assert "ATENÇÃO" in r["n1"]["bannerMsg"]
+    assert "attention" in r["n1"]["cardClass"] and "alarm" not in r["n1"]["cardClass"]
+    assert r["n1"]["intrusions"] == "0"
+
+    assert "show" in r["n2"]["bannerClass"] and "critical" in r["n2"]["bannerClass"]
+    assert "INTRUSÃO" in r["n2"]["bannerMsg"]
+    assert "alarm" in r["n2"]["cardClass"]
+    assert r["n2"]["intrusions"] == "1"
+
+    assert "show" in r["afterN2Exit"]["bannerClass"]
+    assert "attention" in r["afterN2Exit"]["bannerClass"]
+    assert "attention" in r["afterN2Exit"]["cardClass"]
+    assert "alarm" not in r["afterN2Exit"]["cardClass"]
+
+    assert "show" not in r["afterN1Exit"]["bannerClass"]
+    assert "attention" not in r["afterN1Exit"]["cardClass"]
+    assert "alarm" not in r["afterN1Exit"]["cardClass"]
+
+    assert "show" not in r["afterOpEnd"]["bannerClass"]
+    assert "Operação inativa" in r["afterOpEnd"]["opBadge"]
+
+    assert "offline" in r["camOfflineWithFrame"]["cardClass"]
+    assert r["camOfflineWithFrame"]["cardPill"] == "Indisponível"
+    assert "Câmera indisponível" in r["camOfflineWithFrame"]["cardStatus"]
+    assert r["camOfflineWithFrame"]["cardOverlayShow"] is True
+
+    assert "offline" in r["camOfflineNoFrame"]["cardClass"]
+    assert r["camOfflineNoFrame"]["cardPill"] == "Indisponível"
+    assert "Câmera indisponível" in r["camOfflineNoFrame"]["cardStatus"]
+    assert r["camOfflineNoFrame"]["cardOverlayShow"] is True
+
+    assert "SSE desconectado" in r["sseDisconnected"]["connText"]
+    assert r["sseDisconnected"]["sseShow"] is True

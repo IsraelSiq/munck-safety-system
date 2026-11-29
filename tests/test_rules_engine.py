@@ -67,6 +67,33 @@ class TestOperationState:
         op_ends = [e for e in events if e.kind == EventKind.OPERATION_END]
         assert len(op_ends) == 1
 
+    def test_operacao_encerrada_emite_attention_end_para_zona_n1(self, rules_cfg):
+        n1_zone = ZoneConfig(
+            zone_id="zona_atencao",
+            camera_id="cam_a",
+            label="Atenção",
+            level="attention",
+            points=[
+                {"x": 0.1, "y": 0.1},
+                {"x": 0.9, "y": 0.1},
+                {"x": 0.9, "y": 0.9},
+                {"x": 0.1, "y": 0.9},
+            ],
+        )
+        events: list[SafetyEvent] = []
+        engine = RulesEngine(rules_cfg, [n1_zone], on_event=events.append)
+        engine.operation_active = True
+
+        det = make_detection(foot_x=0.5, foot_y=0.5)
+        process_n_times(engine, [det], "cam_a", rules_cfg.confirmation_frames)
+        assert any(e.kind == EventKind.ATTENTION_START for e in events)
+
+        engine.operation_active = False
+        kinds = [e.kind for e in events]
+        assert EventKind.OPERATION_END in kinds
+        assert EventKind.ATTENTION_END in kinds
+        assert EventKind.INTRUSION_END not in kinds
+
 
 # ---------------------------------------------------------------------------
 # Confirmação temporal
