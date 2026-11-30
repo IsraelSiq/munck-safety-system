@@ -22,7 +22,7 @@ as interfaces.
 | **Dashboard** | ✅ IMPLEMENTADO | MJPEG, SSE, SQLite; escuta só em loopback |
 | **Controles da demo** | ✅ IMPLEMENTADO | Faixas N1/N2, reconhecimento visual e alternância local da operação com opt-in |
 | **Retenção de evidências** | ✅ IMPLEMENTADO | Eventos, snapshots e JSONL descartados após `retention_days` |
-| **Demo com 4 câmeras** | ✅ DISPONÍVEL | `config/blender_4cameras.json` com vídeos do Blender fora do Git |
+| **Demo com 4 câmeras** | 🟡 EM VALIDAÇÃO | `config/blender_4cameras.json` (MP4s fora do Git); correção de quedas intermitentes e aceite do QA pendentes |
 | **EPI (PPE)** | 🧪 EXPERIMENTAL | Código presente; desabilitado por padrão, sem modelo no repositório |
 | **Jetson Orin Nano** | 📋 A VALIDAR | Sem resultados de desempenho em hardware nem pipeline TensorRT dedicado |
 | **CI** | ✅ ATIVO | GitHub Actions: pytest com cobertura mínima de 81%, Ruff e pip-audit |
@@ -242,6 +242,24 @@ Os vídeos completos do benchmark e as métricas finais ainda não foram publica
 | `config/2cameras_real.json` | Webcams 0 e 1, uma zona crítica por câmera |
 | `config/example.json` | Webcams 0 a 3, uma zona de atenção por câmera; detector EPI desabilitado |
 | `config/poc-single-camera.json` | POC mínima, 1 câmera + 1 zona |
+
+## 🗺️ Roadmap até a versão final
+
+A **apresentação** sai com a demo local de 4 câmeras assim que as correções das
+quedas intermitentes forem concluídas e a demo passar no ensaio do QA (ainda não
+aprovada). A **versão final** vem em seguida, nas fases abaixo:
+
+1. **Fechar a demo de 4 câmeras:** estabilizar quedas intermitentes e concluir o ensaio/aceite do QA para a apresentação.
+2. **Provar os alertas (benchmark):** rodar o [benchmark sintético](docs/BENCHMARK.md) na cena Blender para medir pessoas perdidas e tempo até o alarme.
+3. **Áreas de intrusão configuráveis:** permitir desenhar e editar os polígonos das zonas diretamente no dashboard.
+4. **Logs e print leve no alerta:** consolidar retenção e limpeza de logs/evidências e gerar um print leve de registro no momento do alerta.
+5. **EPI com YOLO (em paralelo):** integrar modelo YOLO treinado para capacete e colete (frente já iniciada em paralelo).
+6. **Câmera IP na lança — Piloto A (após a apresentação):** 5ª câmera na ponta da lança olhando para baixo, simulada no Blender, com zona móvel ao redor da carga; raio ainda a definir com a segurança do trabalho.
+7. **Ensaio final e documentação:** validação ponta a ponta da versão final e atualização da documentação.
+
+O simulador 3D em tempo real fica para depois da apresentação. Veja o
+detalhamento do que já existe em `main` versus o que está planejado em
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## 📚 Guias
 
