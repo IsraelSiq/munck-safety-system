@@ -10,15 +10,19 @@ Falha técnica NUNCA é silenciosa:
 from __future__ import annotations
 
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 import psutil
 
 from munck_safety.config import AlarmConfig, HealthConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
-    CameraHealth, EventKind, HealthStatus,
-    SafetyEvent, Severity, SystemHealth,
+    CameraHealth,
+    EventKind,
+    HealthStatus,
+    SafetyEvent,
+    Severity,
+    SystemHealth,
 )
 
 log = get_logger(__name__)
@@ -33,7 +37,7 @@ class HealthMonitor:
         self,
         cfg: HealthConfig,
         alarm_cfg: AlarmConfig,
-        on_event: Optional[EventCallback] = None,
+        on_event: EventCallback | None = None,
     ) -> None:
         self._cfg = cfg
         self._alarm_cfg = alarm_cfg
@@ -46,7 +50,7 @@ class HealthMonitor:
         self,
         cameras: list[CameraHealth],
         model_available: bool,
-        now: Optional[float] = None,
+        now: float | None = None,
     ) -> SystemHealth:
         ts = now if now is not None else time.monotonic()
 

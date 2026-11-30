@@ -6,15 +6,10 @@ Nomenclatura: test_<contexto>_<resultado esperado>
 """
 from __future__ import annotations
 
-import time
-
-import pytest
-
 from munck_safety.config import RulesConfig, ZoneConfig
-from munck_safety.models import EventKind, SafetyEvent, Severity
+from munck_safety.models import EventKind, SafetyEvent
 from munck_safety.rules.engine import RulesEngine
 from tests.conftest import make_detection
-
 
 # ---------------------------------------------------------------------------
 # Helpers

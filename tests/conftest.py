@@ -6,7 +6,6 @@ import pytest
 from munck_safety.config import RulesConfig, ZoneConfig, ZonePoint
 from munck_safety.models import BoundingBox, Detection
 
-
 # ---------------------------------------------------------------------------
 # Config padrão para testes
 # ---------------------------------------------------------------------------

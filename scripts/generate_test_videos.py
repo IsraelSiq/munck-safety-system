@@ -1,8 +1,8 @@
-﻿# -*- coding: utf-8 -*-
-import argparse
+﻿from pathlib import Path
+
 import cv2
 import numpy as np
-from pathlib import Path
+
 
 def generate_test_video(output_path, camera_id, duration_s=30, fps=15):
     """Gera video de teste com pessoa simulada"""
@@ -45,9 +45,14 @@ def generate_test_video(output_path, camera_id, duration_s=30, fps=15):
             person_y = -100
         
         if person_x > 0 and person_y > 0:
-            cv2.rectangle(frame, (person_x-20, person_y-40), (person_x+20, person_y+40), (0, 255, 0), -1)
+            cv2.rectangle(
+                frame, (person_x-20, person_y-40), (person_x+20, person_y+40), (0, 255, 0), -1
+            )
         
-        cv2.putText(frame, f"Frame {frame_num}", (10, height-20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+        cv2.putText(
+            frame, f"Frame {frame_num}", (10, height-20), cv2.FONT_HERSHEY_SIMPLEX,
+            0.5, (0, 0, 0), 1,
+        )
         cv2.putText(frame, camera_id, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
         
         writer.write(frame)

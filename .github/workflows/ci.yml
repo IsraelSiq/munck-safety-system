@@ -47,9 +47,7 @@ jobs:
           PY
       - name: pytest
         run: .venv/bin/python -m pytest tests -q --cov=munck_safety --cov-precision=2 --cov-fail-under=81
-      - name: Ruff (informational)
-        # Make blocking once existing lint findings are fixed.
-        continue-on-error: true
+      - name: Ruff
         run: .venv/bin/ruff check .
       - name: Audit locked dependencies
         run: |

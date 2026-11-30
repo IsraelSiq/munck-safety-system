@@ -29,7 +29,6 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
 
 from munck_safety.alarm.manager import SNAPSHOT_DIRNAME, SNAPSHOT_NAME_RE
 from munck_safety.config import DashboardConfig, HealthConfig
@@ -43,7 +42,8 @@ log = get_logger(__name__)
 # HTML do dashboard (SPA inline — sem build step)
 # ---------------------------------------------------------------------------
 
-_HTML = r"""<!DOCTYPE html>
+_HTML = (
+    r"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
@@ -52,32 +52,41 @@ _HTML = r"""<!DOCTYPE html>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;min-height:100vh}
-  header{background:#1e293b;padding:1rem 2rem;display:flex;align-items:center;gap:1rem;border-bottom:1px solid #334155}
+  header{background:#1e293b;padding:1rem 2rem;display:flex;align-items:center;gap:1rem;"""
+    r"""border-bottom:1px solid #334155}
   header h1{font-size:1.2rem;font-weight:700;color:#f8fafc}
   header span{font-size:.8rem;color:#64748b}
   #status{margin-left:auto;font-size:.75rem}
   .ok{color:#4ade80} .warn{color:#fb923c} .err{color:#f87171}
-  .cameras{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:1rem;padding:1rem 2rem}
+  .cameras{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:1rem;"""
+    r"""padding:1rem 2rem}
   .cam-card{background:#1e293b;border-radius:.5rem;overflow:hidden;border:2px solid #334155}
   .cam-card.alarm{border-color:#ef4444;box-shadow:0 0 12px #ef444480}
-  .cam-card h3{padding:.4rem .8rem;font-size:.75rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}
+  .cam-card h3{padding:.4rem .8rem;font-size:.75rem;color:#94a3b8;text-transform:uppercase;"""
+    r"""letter-spacing:.05em}
   .cam-card img{width:100%;display:block;background:#0f172a;min-height:180px;object-fit:contain}
   .cam-card .cam-status{padding:.3rem .8rem;font-size:.7rem}
-  .summary{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.75rem;padding:0 2rem 1rem}
+  .summary{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.75rem;"""
+    r"""padding:0 2rem 1rem}
   .card{background:#1e293b;border-radius:.5rem;padding:1rem;border-left:4px solid #3b82f6}
   .card h3{font-size:.7rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}
   .card p{font-size:1.6rem;font-weight:700;margin-top:.25rem}
   .card.danger{border-left-color:#ef4444} .card.warn{border-left-color:#f59e0b}
-  .alarm-banner{display:none;background:#ef4444;color:#fff;padding:.6rem 2rem;font-weight:700;font-size:.95rem;align-items:center;gap:1rem}
+  .alarm-banner{display:none;background:#ef4444;color:#fff;padding:.6rem 2rem;"""
+    r"""font-weight:700;font-size:.95rem;align-items:center;gap:1rem}
   .alarm-banner.show{display:flex}
-  .alarm-banner button{background:#fff;color:#ef4444;border:none;padding:.3rem .8rem;border-radius:.25rem;cursor:pointer;font-weight:700}
+  .alarm-banner button{background:#fff;color:#ef4444;border:none;padding:.3rem .8rem;"""
+    r"""border-radius:.25rem;cursor:pointer;font-weight:700}
   .log-section{padding:0 2rem 1rem}
-  .log-section h2{font-size:.8rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.5rem}
+  .log-section h2{font-size:.8rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em;"""
+    r"""margin-bottom:.5rem}
   .log-list{background:#1e293b;border-radius:.5rem;max-height:280px;overflow-y:auto;font-size:.78rem;font-family:monospace}
-  .log-item{padding:.35rem .8rem;border-bottom:1px solid #0f172a;display:flex;gap:.5rem;align-items:baseline}
+  .log-item{padding:.35rem .8rem;border-bottom:1px solid #0f172a;display:flex;gap:.5rem;"""
+    r"""align-items:baseline}
   .log-item.intrusion{background:#2d0a0a}
   .log-item .time{color:#475569;flex-shrink:0;font-size:.7rem}
-  .log-item .badge{padding:.1rem .4rem;border-radius:3px;font-size:.65rem;font-weight:700;flex-shrink:0}
+  .log-item .badge{padding:.1rem .4rem;border-radius:3px;font-size:.65rem;font-weight:700;"""
+    r"""flex-shrink:0}
   .INTRUSION_START .badge,.INTRUSION_END .badge{background:#ef4444;color:#fff}
   .HEARTBEAT .badge,.SYSTEM_READY .badge{background:#1e3a5f;color:#93c5fd}
   .STREAM_LOST .badge,.MODEL_UNAVAILABLE .badge{background:#78350f;color:#fcd34d}
@@ -154,7 +163,8 @@ function handleEvent(ev) {
     intrusions++;
     document.getElementById('s-intrusions').textContent = intrusions;
     if (cam) document.getElementById('cam-' + cam)?.classList.add('alarm');
-    if (!isReplay) triggerAlarm('Pessoa #' + track + (cam ? ' | ' + cam : '') + (zone ? ' | ' + zone : ''));
+    if (!isReplay) triggerAlarm('Pessoa #' + track + (cam ? ' | ' + cam : '') + """
+    r"""(zone ? ' | ' + zone : ''));
   }
 
   addLog(ts, type, msg, cam, track);
@@ -231,7 +241,8 @@ function updateStats() {
   fetch('/api/summary').then(r => r.json()).then(d => {
     const i = d.by_kind && d.by_kind['INTRUSION_START'];
     if (i !== undefined) document.getElementById('s-intrusions').textContent = i;
-    document.getElementById('status').textContent = 'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
+    document.getElementById('status').textContent = 'Atualizado ' + """
+    r"""new Date().toLocaleTimeString('pt-BR');
     d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
     document.getElementById('s-cameras').textContent = d.cameras_online;
   }).catch(() => {});
@@ -244,6 +255,7 @@ updateStats(); // chama imediatamente — descobre câmeras e stats iniciais
 </script>
 </body>
 </html>"""
+)
 
 
 # ---------------------------------------------------------------------------
@@ -330,11 +342,8 @@ class SSEBroker:
         return q
 
     def unsubscribe(self, q: queue.Queue[tuple[int | None, bytes]]) -> None:
-        with self._lock:
-            try:
-                self._clients.remove(q)
-            except ValueError:
-                pass
+        with self._lock, suppress(ValueError):
+            self._clients.remove(q)
 
     def publish(self, event_dict: dict) -> None:
         data = json.dumps(event_dict, ensure_ascii=False, default=str)
@@ -353,10 +362,8 @@ class SSEBroker:
         msg = (None, b"event: ping\ndata: {}\n\n")
         with self._lock:
             for q in self._clients:
-                try:
+                with suppress(queue.Full):
                     q.put_nowait(msg)
-                except queue.Full:
-                    pass
 
 
 # Singleton global
@@ -433,10 +440,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(404, b"Not found", "text/plain")
         except Exception as exc:
             log.exception("dashboard_handler_error", path=path, error=str(exc))
-            try:
+            with suppress(Exception):
                 self._send(500, b"Internal server error", "text/plain")
-            except Exception:
-                pass
 
     def _host_allowed(self) -> bool:
         """Aceita só Host local, bloqueando DNS rebinding contra o bind em loopback."""
@@ -563,7 +568,7 @@ class _Handler(BaseHTTPRequestHandler):
         status: int,
         body: bytes,
         content_type: str,
-        headers: Optional[dict] = None,
+        headers: dict | None = None,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -598,9 +603,9 @@ class DashboardServer:
         self._frames = FrameStore()
         self._camera_healths = camera_healths if camera_healths is not None else {}
         self._health_cfg = health_cfg if health_cfg is not None else HealthConfig()
-        self._server: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
-        self._ping_thread: Optional[threading.Thread] = None
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._ping_thread: threading.Thread | None = None
 
     def start(self) -> None:
         class Handler(_Handler):

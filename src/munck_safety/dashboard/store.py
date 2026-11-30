@@ -15,10 +15,10 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Generator, Optional
 
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import SafetyEvent
@@ -71,7 +71,7 @@ class EventStore:
     # Escrita
     # ------------------------------------------------------------------
 
-    def save(self, event: SafetyEvent, snapshot_path: Optional[str] = None) -> int:
+    def save(self, event: SafetyEvent, snapshot_path: str | None = None) -> int:
         """Persiste um SafetyEvent. Retorna o id gerado."""
         ts_iso = datetime.fromtimestamp(event.timestamp, tz=timezone.utc).isoformat()
         with self._conn() as conn:
@@ -123,12 +123,12 @@ class EventStore:
 
     def query(
         self,
-        kind: Optional[str] = None,
-        severity: Optional[str] = None,
-        camera_id: Optional[str] = None,
-        zone_id: Optional[str] = None,
-        since_ts: Optional[float] = None,
-        until_ts: Optional[float] = None,
+        kind: str | None = None,
+        severity: str | None = None,
+        camera_id: str | None = None,
+        zone_id: str | None = None,
+        since_ts: float | None = None,
+        until_ts: float | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> dict:
@@ -206,9 +206,9 @@ class EventStore:
 
     def export_csv(
         self,
-        kind: Optional[str] = None,
-        since_ts: Optional[float] = None,
-        until_ts: Optional[float] = None,
+        kind: str | None = None,
+        since_ts: float | None = None,
+        until_ts: float | None = None,
     ) -> str:
         """Exporta eventos filtrados como string CSV."""
         where, params = self._build_where(kind, None, None, None, since_ts, until_ts)

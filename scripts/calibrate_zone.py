@@ -89,9 +89,8 @@ def main() -> None:
                 print("São necessários ao menos 3 pontos. Continue clicando.")
             else:
                 break
-        elif key == 8:   # Backspace
-            if points_px:
-                points_px.pop()
+        elif key == 8 and points_px:   # Backspace
+            points_px.pop()
 
     cv2.destroyAllWindows()
 
