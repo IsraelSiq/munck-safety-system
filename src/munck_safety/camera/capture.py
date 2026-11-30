@@ -15,11 +15,10 @@ from os.path import isfile
 from urllib.parse import urlsplit
 
 import cv2
-import numpy as np
 
 from munck_safety.config import CameraConfig
 from munck_safety.logging_cfg import get_logger
-from munck_safety.models import CameraHealth
+from munck_safety.models import BGRFrame, CameraHealth
 
 log = get_logger(__name__)
 
@@ -29,7 +28,7 @@ HealthCallback = Callable[[CameraHealth], None]
 @dataclass(slots=True)
 class Frame:
     camera_id: str
-    image: np.ndarray
+    image: BGRFrame
     timestamp: float
 
 

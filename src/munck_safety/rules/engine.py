@@ -23,6 +23,7 @@ from shapely.geometry import Point, Polygon
 from munck_safety.config import RulesConfig, ZoneConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
+    BGRFrame,
     Detection,
     EventKind,
     SafetyEvent,
@@ -127,7 +128,7 @@ class RulesEngine:
         self,
         detections: list[Detection],
         camera_id: str,
-        frame: object | None = None,
+        frame: BGRFrame | None = None,
     ) -> dict[str, set[int]]:
         """
         Processa detecções de um frame de uma câmera.
@@ -187,7 +188,7 @@ class RulesEngine:
         state: _TrackState,
         zone: Zone,
         camera_id: str,
-        frame: object | None,
+        frame: BGRFrame | None,
         now: float,
     ) -> SafetyEvent | None:
         state.outside_count = 0
@@ -230,7 +231,7 @@ class RulesEngine:
         state: _TrackState,
         zone: Zone,
         camera_id: str,
-        frame: object | None,
+        frame: BGRFrame | None,
     ) -> SafetyEvent | None:
         state.confirm_count = 0
         if not state.active:

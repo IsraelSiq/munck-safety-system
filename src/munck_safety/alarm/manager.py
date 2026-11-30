@@ -18,10 +18,14 @@ import threading
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from munck_safety.config import AlarmConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import EventKind, SafetyEvent
+
+if TYPE_CHECKING:
+    from munck_safety.dashboard.store import EventStore
 
 log = get_logger(__name__)
 
@@ -51,7 +55,7 @@ _SNAPSHOT_WRITE_FLAGS = (
 class AlarmManager:
     """Processa SafetyEvent e executa resposta (som + evidência)."""
 
-    def __init__(self, cfg: AlarmConfig, store=None) -> None:
+    def __init__(self, cfg: AlarmConfig, store: EventStore | None = None) -> None:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
         self._artifacts, self._snapshots = prepare_evidence_dir(cfg.artifacts_dir)
