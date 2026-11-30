@@ -3,6 +3,8 @@ Testes de integração config Fase 2 — EPI e dashboard.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from munck_safety.config import Config
 
 
@@ -66,3 +68,16 @@ class TestConfigFase2:
         cfg = Config.from_dict(data)
         assert cfg.ppe_detector.enabled is True
         assert cfg.ppe_detector.device == "cuda"
+
+    def test_example_ppe_preserves_demo_isolation(self):
+        config_dir = Path(__file__).resolve().parents[1] / "config"
+        ppe = Config.from_file(config_dir / "ppe_example.json")
+        demo = Config.from_file(config_dir / "blender_4cameras.json")
+        example = Config.from_file(config_dir / "example.json")
+
+        assert ppe.ppe_detector.enabled
+        assert ppe.ppe_detector.model_path == "models/yolo11n-ppe.pt"
+        assert ppe.ppe_zones[0].required_ppe == ["HELMET", "VEST"]
+        assert not demo.ppe_detector.enabled and not example.ppe_detector.enabled
+        assert ppe.dashboard.port != demo.dashboard.port
+        assert ppe.alarm.artifacts_dir != demo.alarm.artifacts_dir

@@ -174,13 +174,16 @@ class PPEDetection:
     Resultado da detecção de EPI para um track_id.
 
     detected: conjunto de EPIs identificados como presentes.
-    confidence: dict PPEItem → float (confiança por item).
+    confidence: confiança por item observado, presente ou ausente.
+    absent: ausências explícitas; None para detectores sem classes de ausência.
     """
     camera_id: str
     track_id: int
     detected: frozenset[PPEItem]
     confidence: dict[str, float]
     timestamp: float = field(default_factory=time.monotonic)
+    absent: frozenset[PPEItem] | None = None
 
     def missing(self, required: frozenset[PPEItem]) -> frozenset[PPEItem]:
-        return required - self.detected
+        unconfirmed = required - self.detected
+        return unconfirmed if self.absent is None else unconfirmed & self.absent

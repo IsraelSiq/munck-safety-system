@@ -17,13 +17,26 @@ Escopo: POC local de demonstração, com dashboard em `127.0.0.1:8080`.
 - [x] Monitor de EPI por zona implementado, desabilitado por padrão e dependente de pesos compatíveis.
 - [x] Suíte automatizada para regras, saúde, EPI, configuração, persistência, CLI e dashboard; CI com cobertura mínima de 81%, Ruff obrigatório e auditoria de dependências.
 
-## A validar
+## Da demo à versão final
 
-- [ ] Repetir a POC com vídeos reais, webcam e RTSP controlados.
-- [ ] Medir desempenho e confiabilidade de quatro fontes simultâneas, inclusive quedas e reconexão.
-- [ ] Selecionar um modelo de EPI compatível e avaliar a eficácia em cenários controlados.
-- [ ] Validar o equipamento, a montagem, os polígonos e as margens com análise de risco formal.
-- [ ] Validar Jetson Orin Nano, exportação TensorRT, consumo, latência e estabilidade em teste prolongado.
+Apresentar primeiro a demo de quatro câmeras em loop, sem EPI. Depois, trabalhar em
+perfis separados e usar os seguintes critérios de aceite para a versão final:
+
+1. **Quatro transmissões ao vivo.** Substituir os vídeos por fontes reais controladas
+   (webcam/RTSP); confirmar quadros novos nas quatro câmeras simultaneamente e medir
+   latência, FPS processado, quedas e reconexão por fonte.
+2. **Zonas configuráveis por câmera.** Calibrar e salvar os polígonos em um perfil
+   local; recarregá-los e confirmar a sobreposição, as entradas/saídas e as margens
+   com análise de risco. O JSON é configurável hoje; edição em tempo real não foi validada.
+3. **Alertas e evidência.** Provocar uma entrada/saída por câmera. Confirmar o alerta
+   no dashboard e o histórico após reiniciar (SQLite e JSONL); para intrusão crítica,
+   abrir o JPEG do momento do alerta e conferir câmera, horário e retenção.
+4. **Capacete e colete por pessoa.** Usar o [perfil experimental de EPI](PPE.md) em
+   imagens reais autorizadas. Medir acertos, falsos alertas e casos inconclusivos,
+   por câmera e condição de luz, oclusão e distância, antes de ativar nas quatro fontes.
+5. **Validação no hardware final.** Validar montagem e equipamento; medir consumo,
+   latência e estabilidade prolongada no Jetson Orin Nano, incluindo avaliação da
+   exportação TensorRT.
 
 ## Planejado, não implementado
 

@@ -13,9 +13,9 @@ import munck_safety.app as app
 from munck_safety.app import _EVENT_DB_FILENAME, _configure_evidence_dir, _parse_args
 from munck_safety.camera import CameraCapture
 from munck_safety.camera.capture import Frame
-from munck_safety.config import CameraConfig, Config
+from munck_safety.config import CameraConfig, Config, PPEZoneConfig
 from munck_safety.detector import PersonDetector
-from munck_safety.models import EventKind, HealthStatus, SafetyEvent
+from munck_safety.models import EventKind, HealthStatus, PPEDetection, PPEItem, SafetyEvent
 from munck_safety.utils import HealthMonitor
 
 
@@ -438,6 +438,40 @@ def test_inference_failure_between_heartbeats_is_reported(
     timeline, _ = _run_scripted_main(poc_config, monkeypatch, ["empty", "error", "empty"])
 
     assert (1, EventKind.MODEL_UNAVAILABLE) in timeline
+
+
+def test_ppe_violation_resolves_when_last_person_leaves(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    poc_config.ppe_detector.enabled = True
+    poc_config.ppe_zones = [
+        PPEZoneConfig(
+            zone_id=poc_config.zones[0].zone_id,
+            required_ppe=["HELMET", "VEST"],
+            confirmation_window_s=0.0,
+        )
+    ]
+
+    def detect(_image, people, camera_id):
+        return [
+            PPEDetection(
+                camera_id, person.track_id, frozenset(), {"HELMET": 0.9},
+                absent=frozenset({PPEItem.HELMET}),
+            )
+            for person in people
+        ]
+
+    monkeypatch.setattr(app, "PPEDetector", Mock(return_value=SimpleNamespace(detect=detect)))
+
+    timeline, _ = _run_scripted_main(
+        poc_config, monkeypatch, ["person", "person", "error", "empty"],
+    )
+
+    assert [(i, kind) for i, kind in timeline
+            if kind in (EventKind.PPE_NON_COMPLIANT, EventKind.PPE_COMPLIANT)] == [
+        (1, EventKind.PPE_NON_COMPLIANT),
+        (3, EventKind.PPE_COMPLIANT),
+    ]
 
 
 @pytest.mark.parametrize("operation_active", [True, False])

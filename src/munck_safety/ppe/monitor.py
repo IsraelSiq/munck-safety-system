@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from munck_safety.config import PPEZoneConfig
 from munck_safety.logging_cfg import get_logger
@@ -40,7 +40,7 @@ class _PPETrackState:
     track_id: int
     zone_id: str
     # Quando a ausência de EPI foi vista pela primeira vez (monotonic)
-    first_missing_ts: float | None = None
+    missing_since: dict[PPEItem, float] = field(default_factory=dict)
     # Violação ativa (evento já emitido)
     violation_active: bool = False
     # Timestamp do último evento emitido
@@ -123,16 +123,15 @@ class PPEMonitor:
                 key, _PPETrackState(track_id=det.track_id, zone_id=zone_id)
             )
 
-            # Se o modelo não retornou itens (inconclusivo), não processa
-            if not det.detected and not det.confidence:
-                # Detector indisponível — mantém estado atual, não acusa
+            if det.absent is None and not det.detected and not det.confidence:
                 continue
 
             missing = det.missing(required)
+            state.missing_since = {
+                item: state.missing_since.get(item, ts) for item in missing
+            }
 
-            if not missing:
-                # Em conformidade — encerra violação ativa se havia
-                state.first_missing_ts = None
+            if required <= det.detected:
                 if state.violation_active:
                     state.violation_active = False
                     self._emit(SafetyEvent(
@@ -148,21 +147,18 @@ class PPEMonitor:
                         frame=frame,
                     ))
             else:
-                if state.first_missing_ts is None:
-                    state.first_missing_ts = ts
-                    log.debug("ppe_missing_started",
-                              track_id=det.track_id, zone_id=zone_id,
-                              missing=[m.value for m in missing])
-                    continue
-
-                elapsed = ts - state.first_missing_ts
-                if elapsed >= cfg.confirmation_window_s and not state.violation_active:
+                confirmed = {
+                    item for item, start in state.missing_since.items()
+                    if start < ts and ts - start >= cfg.confirmation_window_s
+                }
+                if confirmed and not state.violation_active:
                     # Cooldown
                     if ts - state.last_event_ts < cfg.cooldown_s:
                         continue
                     state.violation_active = True
                     state.last_event_ts = ts
-                    missing_names = ", ".join(sorted(m.value for m in missing))
+                    missing_names = ", ".join(sorted(m.value for m in confirmed))
+                    elapsed = max(ts - state.missing_since[item] for item in confirmed)
                     self._emit(SafetyEvent(
                         kind=EventKind.PPE_NON_COMPLIANT,
                         severity=Severity.WARNING,

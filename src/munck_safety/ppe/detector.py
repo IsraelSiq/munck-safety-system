@@ -1,20 +1,4 @@
-"""
-Detector de EPI (PPE) — Fase 2.
-
-Responsabilidade: dado um frame e uma lista de track_ids presentes,
-retornar PPEDetection por track com os EPIs identificados.
-
-Fase 2 usa um modelo YOLO especializado (ex: PPE-detection).
-Se o modelo não estiver disponível, retorna detecções vazias — o
-monitor de EPI trata ausência de detecção como inconclusivo, não
-como violação. Isso é fail-safe: dúvida não dispara evento.
-
-Estratégia de fallback:
-  - Modelo disponível → inferência real.
-  - Modelo indisponível → PPEDetection(detected=frozenset()) por track.
-    O PPEMonitor aguarda CONFIRMATION_WINDOW_S antes de registrar ausência,
-    então uma indisponibilidade momentânea não gera falso positivo.
-"""
+"""Detecção de EPI por pessoa rastreada usando pesos YOLO especializados."""
 from __future__ import annotations
 
 import time
@@ -30,14 +14,9 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-# Mapeamento de classe YOLO → PPEItem (ajuste conforme seu modelo)
-# Referência: dataset Safety-Helmet-Wearing (Kaggle) ou similar
-_CLASS_TO_PPE: dict[int, PPEItem] = {
-    0: PPEItem.HELMET,
-    1: PPEItem.VEST,
-    2: PPEItem.GLOVES,
-    3: PPEItem.BOOTS,
-    4: PPEItem.GOGGLES,
+_NAME_TO_PPE = {
+    **{item.value.lower(): (item, True) for item in PPEItem},
+    **{f"no_{item.value.lower()}": (item, False) for item in PPEItem},
 }
 
 
@@ -45,8 +24,7 @@ class PPEDetector:
     """
     Detecta EPIs para cada pessoa rastreada num frame.
 
-    Associa detecções de EPI a track_ids por sobreposição de bounding box
-    (IoU entre a bbox da pessoa e a bbox do EPI detectado).
+    Associa cada item à pessoa que contém a maior fração da caixa de EPI.
     """
 
     def __init__(
@@ -57,7 +35,9 @@ class PPEDetector:
     ) -> None:
         self._conf = confidence
         self._device = device
+        self._class_to_ppe: dict[int, tuple[PPEItem, bool]] = {}
         self._model = self._load_model(model_path)
+        self._explicit_absence = any(not present for _, present in self._class_to_ppe.values())
 
     @property
     def available(self) -> bool:
@@ -76,35 +56,26 @@ class PPEDetector:
         PPEDetection(detected=frozenset()) para cada track — o monitor
         trata como inconclusivo.
         """
-        if not person_detections:
+        people = [det for det in person_detections if det.camera_id == camera_id]
+        if not people:
             return []
 
-        if self._model is None:
-            return [
-                PPEDetection(
-                    camera_id=camera_id,
-                    track_id=d.track_id,
-                    detected=frozenset(),
-                    confidence={},
-                )
-                for d in person_detections
-                if d.camera_id == camera_id
-            ]
+        if self._model is not None:
+            try:
+                return self._run(frame, people, camera_id)
+            except Exception as exc:
+                log.exception("ppe_detection_error", camera_id=camera_id, error=str(exc))
 
-        try:
-            return self._run(frame, person_detections, camera_id)
-        except Exception as exc:
-            log.exception("ppe_detection_error", camera_id=camera_id, error=str(exc))
-            return [
-                PPEDetection(
-                    camera_id=camera_id,
-                    track_id=d.track_id,
-                    detected=frozenset(),
-                    confidence={},
-                )
-                for d in person_detections
-                if d.camera_id == camera_id
-            ]
+        return [
+            PPEDetection(
+                camera_id=camera_id,
+                track_id=det.track_id,
+                detected=frozenset(),
+                confidence={},
+                absent=frozenset() if self._explicit_absence else None,
+            )
+            for det in people
+        ]
 
     def _run(
         self,
@@ -119,42 +90,49 @@ class PPEDetector:
             frame, conf=self._conf, device=self._device, verbose=False
         )
 
-        # Agrupa EPIs detectados por classe
-        ppe_boxes: list[tuple[PPEItem, BoundingBox, float]] = []
+        observations: dict[int, dict[tuple[PPEItem, bool], float]] = {
+            det.track_id: {} for det in person_detections
+        }
         for result in cast("Iterable[Results]", results):
             if result.boxes is None:
                 continue
             for box in cast("Iterable[Boxes]", result.boxes):
                 cls_id = int(box.cls[0].item())
-                ppe_item = _CLASS_TO_PPE.get(cls_id)
-                if ppe_item is None:
+                label = self._class_to_ppe.get(cls_id)
+                if label is None:
                     continue
-                conf = float(box.conf[0].item())
                 x1, y1, x2, y2 = box.xyxy[0].tolist()
-                ppe_boxes.append((
-                    ppe_item,
-                    BoundingBox(x1=x1/w, y1=y1/h, x2=x2/w, y2=y2/h),
-                    conf,
-                ))
+                ppe_bbox = BoundingBox(x1=x1/w, y1=y1/h, x2=x2/w, y2=y2/h)
+                coverage, _, track_id = max(
+                    (
+                        _item_coverage(det.bbox, ppe_bbox),
+                        -abs(det.bbox.cx - ppe_bbox.cx),
+                        det.track_id,
+                    )
+                    for det in person_detections
+                )
+                if coverage > 0.5:
+                    items = observations[track_id]
+                    items[label] = max(items.get(label, 0.0), float(box.conf[0].item()))
 
-        # Associa EPIs a pessoas por IoU
         result_list: list[PPEDetection] = []
         for det in person_detections:
-            if det.camera_id != camera_id:
-                continue
-            detected: dict[PPEItem, float] = {}
-            for ppe_item, ppe_bbox, conf in ppe_boxes:
-                # Mantém maior confiança se item aparecer mais de uma vez
-                if _iou(det.bbox, ppe_bbox) > 0.1 and (
-                    ppe_item not in detected or conf > detected[ppe_item]
-                ):
-                    detected[ppe_item] = conf
+            items = observations[det.track_id]
+            evidence = {
+                (item, present): conf
+                for (item, present), conf in items.items()
+                if (item, not present) not in items
+            }
             result_list.append(PPEDetection(
                 camera_id=camera_id,
                 track_id=det.track_id,
-                detected=frozenset(detected.keys()),
-                confidence={k.value: v for k, v in detected.items()},
+                detected=frozenset(item for item, present in evidence if present),
+                confidence={item.value: conf for (item, _), conf in evidence.items()},
                 timestamp=ts,
+                absent=(
+                    frozenset(item for item, present in evidence if not present)
+                    if self._explicit_absence else None
+                ),
             ))
 
         return result_list
@@ -163,6 +141,13 @@ class PPEDetector:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)
+            self._class_to_ppe = {
+                cls: _NAME_TO_PPE[name]
+                for cls, label in model.names.items()
+                if (name := label.strip().lower()) in _NAME_TO_PPE
+            }
+            if not self._class_to_ppe:
+                raise ValueError("Nenhuma classe de EPI reconhecida nos pesos.")
             log.info("ppe_model_loaded", path=model_path, device=self._device)
             return model
         except Exception as exc:
@@ -171,16 +156,11 @@ class PPEDetector:
             return None
 
 
-def _iou(a: BoundingBox, b: BoundingBox) -> float:
-    """Intersection over Union entre duas bounding boxes normalizadas."""
-    ix1 = max(a.x1, b.x1)
-    iy1 = max(a.y1, b.y1)
-    ix2 = min(a.x2, b.x2)
-    iy2 = min(a.y2, b.y2)
-    if ix2 <= ix1 or iy2 <= iy1:
+def _item_coverage(person: BoundingBox, item: BoundingBox) -> float:
+    """Fração da caixa do EPI contida na caixa da pessoa."""
+    area = (item.x2 - item.x1) * (item.y2 - item.y1)
+    if area <= 0.0:
         return 0.0
-    inter = (ix2 - ix1) * (iy2 - iy1)
-    area_a = (a.x2 - a.x1) * (a.y2 - a.y1)
-    area_b = (b.x2 - b.x1) * (b.y2 - b.y1)
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0
+    width = max(0.0, min(person.x2, item.x2) - max(person.x1, item.x1))
+    height = max(0.0, min(person.y2, item.y2) - max(person.y1, item.y1))
+    return width * height / area

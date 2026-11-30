@@ -265,7 +265,7 @@ def main(argv=None) -> int:
                     )
 
                 # --- Detecção e monitoramento de EPI ---
-                if ppe_detector is not None and detections:
+                if ppe_detector is not None and (detections or occupancy):
                     ppe_results = ppe_detector.detect(
                         frame.image, detections, frame.camera_id
                     )

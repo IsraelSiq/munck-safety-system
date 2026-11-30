@@ -1,0 +1,43 @@
+{
+  "cameras": [
+    {
+      "camera_id": "cam_epi",
+      "source": "0"
+    }
+  ],
+  "zones": [
+    {
+      "zone_id": "zona_epi",
+      "camera_id": "cam_epi",
+      "label": "Área experimental de EPI",
+      "level": "attention",
+      "points": [
+        {"x": 0.1, "y": 0.2},
+        {"x": 0.9, "y": 0.2},
+        {"x": 0.9, "y": 0.95},
+        {"x": 0.1, "y": 0.95}
+      ]
+    }
+  ],
+  "detector": {
+    "model_path": "models/yolo11n.pt"
+  },
+  "ppe_zones": [
+    {
+      "zone_id": "zona_epi",
+      "required_ppe": ["HELMET", "VEST"]
+    }
+  ],
+  "ppe_detector": {
+    "model_path": "models/yolo11n-ppe.pt",
+    "enabled": true
+  },
+  "alarm": {
+    "artifacts_dir": "artifacts/ppe"
+  },
+  "dashboard": {
+    "host": "127.0.0.1",
+    "port": 8081,
+    "db_path": "artifacts/ppe/events.db"
+  }
+}

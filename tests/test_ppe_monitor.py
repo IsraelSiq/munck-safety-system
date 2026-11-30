@@ -11,6 +11,8 @@ Validam os requisitos de conformidade:
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from munck_safety.config import PPEZoneConfig
 from munck_safety.models import EventKind, PPEDetection, PPEItem, SafetyEvent, Severity
 from munck_safety.ppe.monitor import PPEMonitor
@@ -123,6 +125,45 @@ class TestPPECompliance:
 
 
 class TestPPEFailSafe:
+    def test_uses_explicit_absence_without_inferring_occluded_items(self):
+        events: list[SafetyEvent] = []
+        monitor = make_monitor(events)
+        occluded = replace(
+            make_ppe_det(items=frozenset({PPEItem.VEST})), absent=frozenset(),
+        )
+        bare_head = replace(
+            make_ppe_det(items=frozenset()),
+            absent=frozenset({PPEItem.HELMET}),
+            confidence={"HELMET": 0.9},
+        )
+        monitor.process([occluded], "z1", "cam_a", now=0.0)
+        monitor.process([bare_head], "z1", "cam_a", now=6.0)
+        assert not events
+        monitor.process([occluded], "z1", "cam_a", now=7.0)
+        monitor.process([bare_head], "z1", "cam_a", now=12.0)
+        assert not events
+        monitor.process([bare_head], "z1", "cam_a", now=18.0)
+        assert [event.kind for event in events] == [EventKind.PPE_NON_COMPLIANT]
+        assert "sem HELMET" in events[0].message
+        assert "VEST" not in events[0].message
+
+        monitor.process([occluded], "z1", "cam_a", now=19.0)
+        assert len(events) == 1
+        monitor.process([replace(make_ppe_det(), absent=frozenset())], "z1", "cam_a", now=20.0)
+        assert events[-1].kind == EventKind.PPE_COMPLIANT
+
+    def test_confirmation_window_does_not_carry_over_to_another_missing_item(self):
+        events: list[SafetyEvent] = []
+        monitor = make_monitor(events)
+        bare_head = replace(make_ppe_det(items=frozenset()), absent=frozenset({PPEItem.HELMET}))
+        bare_torso = replace(make_ppe_det(items=frozenset()), absent=frozenset({PPEItem.VEST}))
+
+        monitor.process([bare_head], "z1", "cam_a", now=0.0)
+        monitor.process([bare_torso], "z1", "cam_a", now=6.0)
+        assert not events
+        monitor.process([bare_torso], "z1", "cam_a", now=12.0)
+        assert "sem VEST" in events[0].message
+
     def test_modelo_indisponivel_nao_gera_violacao(self):
         """Detecção inconclusiva (sem items, sem confidence) não acusa."""
         events: list[SafetyEvent] = []
