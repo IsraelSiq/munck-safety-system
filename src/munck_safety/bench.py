@@ -21,7 +21,6 @@ from munck_safety.rules.engine import RulesEngine
 
 def run_replay(
     config: Config,
-    video_dir: Path,
     weights: Path,
     output: Path,
     *,
@@ -43,7 +42,7 @@ def run_replay(
         captures = []
         frame_counts = set()
         for camera in config.cameras:
-            source = video_dir / camera.source
+            source = Path(camera.source)
             if not source.is_file():
                 raise ValueError(f"Vídeo local não encontrado: {source}")
             capture = cv2.VideoCapture(str(source))
@@ -138,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = Config.from_file(args.config)
         count = run_replay(
-            config, args.config.parent, args.weights or Path(config.detector.model_path),
+            config, args.weights or Path(config.detector.model_path),
             args.output, imgsz=args.imgsz, threads=args.threads,
         )
     except (OSError, ValueError) as exc:

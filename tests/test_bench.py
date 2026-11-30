@@ -20,7 +20,8 @@ def write_clip(path, count):
 
 
 @pytest.fixture
-def replay_inputs(tmp_path):
+def replay_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     config = Config.from_dict({
         "cameras": [
             {"camera_id": camera, "source": f"{camera}.avi", "fps": 2, "width": 64, "height": 32}
@@ -63,7 +64,8 @@ def test_replay_synchronizes_frames_and_cooldown(replay_inputs, tmp_path, monkey
             return [make_detection(camera_id=camera_id)]
 
     monkeypatch.setattr(bench, "PersonDetector", Detector)
-    config_path = tmp_path / "bench.json"
+    config_path = tmp_path / "config" / "bench.json"
+    config_path.parent.mkdir()
     config_path.write_text(config.model_dump_json())
     output = tmp_path / "output"
     assert bench.main([
@@ -89,7 +91,7 @@ def test_replay_rejects_unsynchronized_videos(replay_inputs, tmp_path):
     config, weights = replay_inputs
     write_clip(tmp_path / "b.avi", 3)
     with pytest.raises(ValueError, match="mesma contagem"):
-        bench.run_replay(config, tmp_path, weights, tmp_path / "output")
+        bench.run_replay(config, weights, tmp_path / "output")
 
 
 def test_replay_does_not_publish_partial_trace_on_inference_failure(
@@ -109,5 +111,5 @@ def test_replay_does_not_publish_partial_trace_on_inference_failure(
     monkeypatch.setattr(bench, "PersonDetector", Detector)
     output = tmp_path / "output"
     with pytest.raises(ValueError, match="Falha na inferência: b/0"):
-        bench.run_replay(config, tmp_path, weights, output)
+        bench.run_replay(config, weights, output)
     assert list(output.iterdir()) == []
