@@ -67,8 +67,10 @@ alarmes sem correspondência não zeram a perda. As quatro câmeras se combinam
 por pessoa e zona, de modo que um cruzamento só conta uma vez. Para a visão
 por câmera, entram na base os episódios visíveis naquela câmera. A taxa por
 hora do smoke é apenas diagnóstico: 10 s não sustentam uma conclusão de campo.
-No recall por quadro, `combinado` conta cada pessoa uma vez se detectada em
-qualquer câmera elegível; `todos` agrega as observações câmera a câmera.
+No recall M6, **Pessoa por quadro (câmeras combinadas)** conta uma pessoa
+uma vez por quadro quando há pelo menos uma vista elegível. Basta detectá-la
+em uma dessas vistas. **Caixa por quadro e câmera (todas as câmeras)** conta
+cada vista elegível separadamente, assim como os demais recortes do M6.
 
 ## CI e publicação
 

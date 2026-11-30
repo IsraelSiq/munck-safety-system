@@ -1,5 +1,6 @@
 import math
 from pathlib import Path
+
 import bpy
 from mathutils import Vector
 
@@ -361,7 +362,7 @@ def apply_cameras_to_4_viewports():
   top4 = sorted(view3d_areas, key=lambda a: a.width * a.height, reverse=True)[:4]
   top4.sort(key=lambda a: (-a.y, a.x))
 
-  for area, cam in zip(top4, cams):
+  for area, cam in zip(top4, cams, strict=True):
     space = area.spaces.active
     space.use_local_camera = True
     space.camera = cam
@@ -511,22 +512,44 @@ def build_full_simulation(*, usar_humanos=None):
   chassis_len = TOTAL_LENGTH - 0.35
   chassis_cx = -chassis_len / 2.0 - 0.15
 
-  create_box("Chassi_Longarina_Esq", (chassis_len, 0.09, rail_h), (chassis_cx, 0.44, chassis_z), col, mat_dark_steel, parent=truck_root)
-  create_box("Chassi_Longarina_Dir", (chassis_len, 0.09, rail_h), (chassis_cx, -0.44, chassis_z), col, mat_dark_steel, parent=truck_root)
-  create_box("Parachoque_Dianteiro", (0.22, CAB_WIDTH * 0.96, 0.36), (x_front + 0.11, 0.0, 0.56), col, mat_dark_steel, parent=truck_root)
-  create_box("Parachoque_Traseiro", (0.18, CHASSIS_WIDTH * 0.92, 0.30), (x_rear + 0.09, 0.0, 0.72), col, mat_dark_steel, parent=truck_root)
+  create_box(
+      "Chassi_Longarina_Esq", (chassis_len, 0.09, rail_h), (chassis_cx, 0.44, chassis_z), col,
+      mat_dark_steel, parent=truck_root,
+  )
+  create_box(
+      "Chassi_Longarina_Dir", (chassis_len, 0.09, rail_h), (chassis_cx, -0.44, chassis_z), col,
+      mat_dark_steel, parent=truck_root,
+  )
+  create_box(
+      "Parachoque_Dianteiro", (0.22, CAB_WIDTH * 0.96, 0.36), (x_front + 0.11, 0.0, 0.56), col,
+      mat_dark_steel, parent=truck_root,
+  )
+  create_box(
+      "Parachoque_Traseiro", (0.18, CHASSIS_WIDTH * 0.92, 0.30), (x_rear + 0.09, 0.0, 0.72), col,
+      mat_dark_steel, parent=truck_root,
+  )
 
   deck_start_x = -(FRONT_OVERHANG + WB_1_2 - 0.35)
   deck_len = abs(x_rear - deck_start_x) - 0.15
   deck_cx = deck_start_x - deck_len / 2.0
-  create_box("Plataforma_Carga", (deck_len, CHASSIS_WIDTH, 0.14), (deck_cx, 0.0, chassis_z + rail_h / 2.0 + 0.07), col, mat_dark_steel, parent=truck_root)
+  create_box(
+      "Plataforma_Carga", (deck_len, CHASSIS_WIDTH, 0.14),
+      (deck_cx, 0.0, chassis_z + rail_h / 2.0 + 0.07), col, mat_dark_steel, parent=truck_root,
+  )
 
   cab_len = 1.95
   cab_cx = -(FRONT_OVERHANG - 0.45)
   cab_base_z = 0.95
   cab_h = TOTAL_HEIGHT - cab_base_z
-  create_box("Cabine_Corpo", (cab_len, CAB_WIDTH, cab_h), (cab_cx, 0.0, cab_base_z + cab_h / 2.0), col, mat_white_cab, parent=truck_root)
-  create_box("Cabine_Parabrisa", (0.06, CAB_WIDTH * 0.86, cab_h * 0.36), (cab_cx + cab_len / 2.0 + 0.01, 0.0, cab_base_z + cab_h * 0.68), col, mat_glass, parent=truck_root)
+  create_box(
+      "Cabine_Corpo", (cab_len, CAB_WIDTH, cab_h), (cab_cx, 0.0, cab_base_z + cab_h / 2.0), col,
+      mat_white_cab, parent=truck_root,
+  )
+  create_box(
+      "Cabine_Parabrisa", (0.06, CAB_WIDTH * 0.86, cab_h * 0.36),
+      (cab_cx + cab_len / 2.0 + 0.01, 0.0, cab_base_z + cab_h * 0.68), col, mat_glass,
+      parent=truck_root,
+  )
 
   # Patolas estendidas
   outrigger_xs = [-(FRONT_OVERHANG + WB_1_2 - 0.75), x_rear + 0.55]
@@ -535,30 +558,61 @@ def build_full_simulation(*, usar_humanos=None):
 
   for idx, ox in enumerate(outrigger_xs, start=1):
     for side_name, sign in [("Esq", 1.0), ("Dir", -1.0)]:
-      create_box(f"Patola_{idx}_{side_name}_Caixa", (0.32, 0.34, 0.34), (ox, sign * (CHASSIS_WIDTH / 2.0), chassis_z), col, mat_munk_yellow, parent=truck_root)
-      create_box(f"Patola_{idx}_{side_name}_Viga", (0.22, y_extended, 0.22), (ox, sign * (y_extended / 2.0), chassis_z - 0.02), col, mat_munk_yellow, parent=truck_root)
-      create_box(f"Patola_{idx}_{side_name}_Perna", (0.18, 0.18, leg_h), (ox, sign * y_extended, leg_h / 2.0), col, mat_dark_steel, parent=truck_root)
-      create_box(f"Patola_{idx}_{side_name}_Sapata", (0.40, 0.40, 0.06), (ox, sign * y_extended, 0.045), col, mat_dark_steel, parent=truck_root)
+      create_box(
+          f"Patola_{idx}_{side_name}_Caixa", (0.32, 0.34, 0.34),
+          (ox, sign * (CHASSIS_WIDTH / 2.0), chassis_z), col, mat_munk_yellow, parent=truck_root,
+      )
+      create_box(
+          f"Patola_{idx}_{side_name}_Viga", (0.22, y_extended, 0.22),
+          (ox, sign * (y_extended / 2.0), chassis_z - 0.02), col, mat_munk_yellow,
+          parent=truck_root,
+      )
+      create_box(
+          f"Patola_{idx}_{side_name}_Perna", (0.18, 0.18, leg_h),
+          (ox, sign * y_extended, leg_h / 2.0), col, mat_dark_steel, parent=truck_root,
+      )
+      create_box(
+          f"Patola_{idx}_{side_name}_Sapata", (0.40, 0.40, 0.06), (ox, sign * y_extended, 0.045),
+          col, mat_dark_steel, parent=truck_root,
+      )
 
   # 3. Torre, lança, telescópio, cabo e moitão
   slew_x = -(FRONT_OVERHANG + WB_1_2 - 0.15)
   slew_z = chassis_z + rail_h / 2.0 + 0.14
 
-  slew_pivot = create_empty("Munk_Slew_Pivot", (slew_x, 0.0, slew_z), col, parent=truck_root, size=0.6)
-  create_cylinder("Munk_Coluna_Giro", 0.52, 0.95, (0.0, 0.0, 0.475), col, mat_munk_yellow, parent=slew_pivot, vertices=32)
+  slew_pivot = create_empty(
+      "Munk_Slew_Pivot", (slew_x, 0.0, slew_z), col, parent=truck_root, size=0.6,
+  )
+  create_cylinder(
+      "Munk_Coluna_Giro", 0.52, 0.95, (0.0, 0.0, 0.475), col, mat_munk_yellow, parent=slew_pivot,
+      vertices=32,
+  )
 
   boom_pivot = create_empty("Munk_Boom_Pivot", (0.0, 0.0, 0.85), col, parent=slew_pivot, size=0.5)
   base_boom_len = 5.4
-  create_box("Munk_Lanca_Base", (base_boom_len, 0.42, 0.48), (-base_boom_len / 2.0, 0.0, 0.0), col, mat_munk_yellow, parent=boom_pivot)
+  create_box(
+      "Munk_Lanca_Base", (base_boom_len, 0.42, 0.48), (-base_boom_len / 2.0, 0.0, 0.0), col,
+      mat_munk_yellow, parent=boom_pivot,
+  )
 
   tele_ext = 2.0
   total_boom_reach = base_boom_len + tele_ext
-  tele_pivot = create_empty("Munk_Tele_Pivot", (-total_boom_reach, 0.0, 0.0), col, parent=boom_pivot, size=0.4)
+  tele_pivot = create_empty(
+      "Munk_Tele_Pivot", (-total_boom_reach, 0.0, 0.0), col, parent=boom_pivot, size=0.4,
+  )
   tele_len = 4.2
-  create_box("Munk_Lanca_Telescopica", (tele_len, 0.32, 0.36), (tele_len / 2.0 - 0.3, 0.0, 0.0), col, mat_munk_yellow, parent=tele_pivot)
-  create_box("Munk_Cabeca_Lanca", (0.65, 0.36, 0.40), (0.0, 0.0, 0.0), col, mat_munk_yellow, parent=tele_pivot)
+  create_box(
+      "Munk_Lanca_Telescopica", (tele_len, 0.32, 0.36), (tele_len / 2.0 - 0.3, 0.0, 0.0), col,
+      mat_munk_yellow, parent=tele_pivot,
+  )
+  create_box(
+      "Munk_Cabeca_Lanca", (0.65, 0.36, 0.40), (0.0, 0.0, 0.0), col, mat_munk_yellow,
+      parent=tele_pivot,
+  )
 
-  hook_hang_pivot = create_empty("Munk_Hook_Hang_Pivot", (0.0, 0.0, 0.0), col, parent=tele_pivot, size=0.3)
+  hook_hang_pivot = create_empty(
+      "Munk_Hook_Hang_Pivot", (0.0, 0.0, 0.0), col, parent=tele_pivot, size=0.3,
+  )
   lim = hook_hang_pivot.constraints.new(type="LIMIT_ROTATION")
   lim.use_limit_x = True
   lim.use_limit_y = True
@@ -568,17 +622,31 @@ def build_full_simulation(*, usar_humanos=None):
   lim.max_y = 0.0
   lim.owner_space = "WORLD"
 
-  cable_obj = create_cylinder("Munk_Cabo_Aco", 0.025, 1.0, (0.0, 0.0, -0.5), col, mat_chrome, parent=hook_hang_pivot, vertices=12)
+  cable_obj = create_cylinder(
+      "Munk_Cabo_Aco", 0.025, 1.0, (0.0, 0.0, -0.5), col, mat_chrome, parent=hook_hang_pivot,
+      vertices=12,
+  )
   for v in cable_obj.data.vertices:
     v.co.z -= 0.5
   cable_obj.location = (0.0, 0.0, 0.0)
 
-  hook_block_pivot = create_empty("Munk_Hook_Block_Pivot", (0.0, 0.0, -1.2), col, parent=hook_hang_pivot, size=0.3)
-  create_box("Munk_Moitao", (0.28, 0.18, 0.42), (0.0, 0.0, -0.21), col, mat_munk_yellow, parent=hook_block_pivot)
-  create_cylinder("Munk_Gancho", 0.14, 0.06, (0.0, 0.0, -0.48), col, mat_chrome, parent=hook_block_pivot, rotation_euler=(math.radians(90.0), 0.0, 0.0), vertices=20)
+  hook_block_pivot = create_empty(
+      "Munk_Hook_Block_Pivot", (0.0, 0.0, -1.2), col, parent=hook_hang_pivot, size=0.3,
+  )
+  create_box(
+      "Munk_Moitao", (0.28, 0.18, 0.42), (0.0, 0.0, -0.21), col, mat_munk_yellow,
+      parent=hook_block_pivot,
+  )
+  create_cylinder(
+      "Munk_Gancho", 0.14, 0.06, (0.0, 0.0, -0.48), col, mat_chrome, parent=hook_block_pivot,
+      rotation_euler=(math.radians(90.0), 0.0, 0.0), vertices=20,
+  )
 
   crate_h = 1.0
-  hook_attach = create_empty("Munk_Hook_Attach", (0.0, 0.0, -0.55 - crate_h / 2.0), col, parent=hook_block_pivot, size=0.25)
+  hook_attach = create_empty(
+      "Munk_Hook_Attach", (0.0, 0.0, -0.55 - crate_h / 2.0), col, parent=hook_block_pivot,
+      size=0.25,
+  )
 
   # 4. Posicionamento das 4 câmeras fixas na estrutura do caminhão
   elev_low_rad = math.radians(28.0)
@@ -600,16 +668,28 @@ def build_full_simulation(*, usar_humanos=None):
   cam_cab_z = TOTAL_HEIGHT - 0.18
   cam_cab_y = (CAB_WIDTH / 2.0) - 0.12
 
-  cam_cab_dir = create_fixed_camera("Cam_Cabine_Dir", (cab_back_x, -cam_cab_y, cam_cab_z), target_right, col, truck_root, mat_cam_housing, lens_mm=18.0)
-  create_fixed_camera("Cam_Cabine_Esq", (cab_back_x, cam_cab_y, cam_cab_z), target_left, col, truck_root, mat_cam_housing, lens_mm=18.0)
+  cam_cab_dir = create_fixed_camera(
+      "Cam_Cabine_Dir", (cab_back_x, -cam_cab_y, cam_cab_z), target_right, col, truck_root,
+      mat_cam_housing, lens_mm=18.0,
+  )
+  create_fixed_camera(
+      "Cam_Cabine_Esq", (cab_back_x, cam_cab_y, cam_cab_z), target_left, col, truck_root,
+      mat_cam_housing, lens_mm=18.0,
+  )
 
   rear_cam_x = x_rear + 0.20
   rear_cam_y = (CHASSIS_WIDTH / 2.0) - 0.12
   rear_cam_z = chassis_z + rail_h / 2.0 + 0.55
 
   for side_name, sign, tgt in [("Dir", -1.0, target_right), ("Esq", 1.0, target_left)]:
-    create_box(f"Suporte_Cam_Traseira_{side_name}", (0.06, 0.06, 0.45), (rear_cam_x, sign * rear_cam_y, rear_cam_z - 0.22), col, mat_dark_steel, parent=truck_root)
-    create_fixed_camera(f"Cam_Traseira_{side_name}", (rear_cam_x, sign * rear_cam_y, rear_cam_z), tgt, col, truck_root, mat_cam_housing, lens_mm=18.0)
+    create_box(
+        f"Suporte_Cam_Traseira_{side_name}", (0.06, 0.06, 0.45),
+        (rear_cam_x, sign * rear_cam_y, rear_cam_z - 0.22), col, mat_dark_steel, parent=truck_root,
+    )
+    create_fixed_camera(
+        f"Cam_Traseira_{side_name}", (rear_cam_x, sign * rear_cam_y, rear_cam_z), tgt, col,
+        truck_root, mat_cam_housing, lens_mm=18.0,
+    )
 
   scene.camera = cam_cab_dir
 
@@ -704,7 +784,9 @@ def build_full_simulation(*, usar_humanos=None):
       "Pessoa_1_Dir", p1_waypoints[0], col, "long-sleeve.glb", 1.75,
       usar_humanos=usar_humanos, blue_shirt=True,
   )
-  animate_person_loop(*p1_actor, p1_waypoints, start_frame=40, total_frames=total_frames, speed_m_per_sec=1.4)
+  animate_person_loop(
+      *p1_actor, p1_waypoints, start_frame=40, total_frames=total_frames, speed_m_per_sec=1.4,
+  )
 
   # Pessoa 2: entra pelo LADO ESQUERDO (Y positivo), intercalada
   p2_waypoints = [
@@ -719,7 +801,9 @@ def build_full_simulation(*, usar_humanos=None):
       "Pessoa_2_Esq", p2_waypoints[0], col, "casual.glb", 1.68,
       usar_humanos=usar_humanos, blue_shirt=False,
   )
-  animate_person_loop(*p2_actor, p2_waypoints, start_frame=160, total_frames=total_frames, speed_m_per_sec=1.3)
+  animate_person_loop(
+      *p2_actor, p2_waypoints, start_frame=160, total_frames=total_frames, speed_m_per_sec=1.3,
+  )
 
   scene.frame_set(1)
 

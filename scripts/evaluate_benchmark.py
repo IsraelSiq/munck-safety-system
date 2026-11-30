@@ -249,7 +249,8 @@ def evaluate(dataset, replay, manifest):
             if row["person_id"] in recalled:
                 recalled_people.add(person)
             bands = (
-                "todos", f"camera:{key[1]}", f"dist_m:{distance_band(row['distance_m'])}",
+                "caixa_por_quadro_camera", f"camera:{key[1]}",
+                f"dist_m:{distance_band(row['distance_m'])}",
                 f"postura:{row['posture']}",
                 "vis:50–<90%" if row["visibility"] < .9 else "vis:≥90%",
             )
@@ -258,8 +259,8 @@ def evaluate(dataset, replay, manifest):
                 recall[band, "matched"] += row["person_id"] in recalled
     if association.keys() != expected:
         raise ValueError("Replay não cobre os quadros esperados.")
-    recall["combinado", "expected"] = len(eligible_people)
-    recall["combinado", "matched"] = len(recalled_people)
+    recall["pessoa_por_quadro", "expected"] = len(eligible_people)
+    recall["pessoa_por_quadro", "matched"] = len(recalled_people)
     episodes = candidate_episodes(json_file(dataset / "gt_events.json"), gt, cameras)
     return {
         "scenario": manifest["scenario"], "fps": fps, "frames_per_camera": count,
@@ -310,12 +311,24 @@ def markdown(report):
         "",
         "## M6: recall por quadro",
         "",
-        "| Faixa | Caixas GT elegíveis | Correspondências | Recall (%) |",
+        "**Pessoa por quadro (câmeras combinadas):** uma pessoa por quadro com pelo "
+        "menos uma vista elegível; basta uma correspondência em qualquer uma dessas vistas.",
+        "",
+        "**Caixa por quadro e câmera:** cada vista elegível conta separadamente; "
+        "uma pessoa no mesmo quadro pode contribuir em várias câmeras. "
+        "As demais faixas também usam caixas por quadro e câmera.",
+        "",
+        "| Recorte | Unidades GT elegíveis | Correspondências | Recall (%) |",
         "|---|---:|---:|---:|",
     ])
+    labels = {
+        "pessoa_por_quadro": "Pessoa por quadro (câmeras combinadas)",
+        "caixa_por_quadro_camera": "Caixa por quadro e câmera (todas as câmeras)",
+    }
     for band, data in report["frame_recall"].items():
         lines.append(
-            f"| {band} | {data['expected']} | {data['matched']} | {fmt(data['recall_pct'])} |",
+            f"| {labels.get(band, band)} | {data['expected']} | {data['matched']} | "
+            f"{fmt(data['recall_pct'])} |",
         )
     lines.extend(["", "![Recall por distância e CDF de latência](graficos.svg)", ""])
     return "\n".join(lines)

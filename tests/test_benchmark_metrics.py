@@ -58,9 +58,16 @@ def test_benchmark_reports_events_without_double_counting_cameras(tmp_path):
     assert report["events"]["a"]["critical"]["alarm_latency_s"]["p50"] == 0.5
     assert report["events"]["b"]["critical"]["duplicates"] == 0
     assert report["events"]["combined"]["attention"]["missed_pct"] is None
-    assert report["frame_recall"]["combinado"]["recall_pct"] == 50
+    assert report["frame_recall"]["pessoa_por_quadro"] == {
+        "expected": 6, "matched": 3, "recall_pct": 50,
+    }
+    assert report["frame_recall"]["caixa_por_quadro_camera"] == {
+        "expected": 12, "matched": 3, "recall_pct": 25,
+    }
     assert report["frame_recall"]["dist_m:5–<10"]["recall_pct"] == 25
     assert "resultado informativo" in metrics.markdown(report)
+    assert "Pessoa por quadro (câmeras combinadas) | 6 | 3" in metrics.markdown(report)
+    assert "Caixa por quadro e câmera (todas as câmeras) | 12 | 3" in metrics.markdown(report)
     ElementTree.fromstring(metrics.chart(report))
 
     write_rows(tmp_path / "detections.jsonl", tracks[1:])
