@@ -892,3 +892,35 @@ def test_summary_exposes_model_available_and_uptime(tmp_path):
 def test_log_timestamp_contrast_and_portuguese_uptime_label():
     assert ".log-item .time{color:#cbd5e1;" in dashboard_server._HTML
     assert "<h3>Tempo ativo</h3>" in dashboard_server._HTML
+
+
+def test_camera_status_marks_stale_published_frame_offline_even_when_capture_is_fresh(tmp_path):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+    cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+    health = CameraHealth(camera_id="cam_stalled", online=True, last_frame_ts=time.monotonic())
+    server = DashboardServer(
+        store,
+        cfg,
+        str(tmp_path),
+        camera_healths={"cam_stalled": health},
+        health_cfg=HealthConfig(camera_timeout_s=5.0),
+    )
+    server.push_frame("cam_stalled", b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+    # Simulate stalled inference: capture health looks fresh, but last published JPEG is 6s old.
+    server._frames._published_at["cam_stalled"] = time.monotonic() - 6.0
+    server.start()
+    try:
+        with _get(cfg, "/api/summary") as resp:
+            data = json.loads(resp.read())
+        assert data["cameras_online"] == 0
+        assert data["camera_status"]["cam_stalled"] == {"online": False, "has_frame": True}
+
+        # Publishing a new JPEG immediately restores online=True.
+        server.push_frame("cam_stalled", b"\xff\xd8\xff\xe0" + b"\x01" * 32)
+        health.last_frame_ts = time.monotonic()
+        with _get(cfg, "/api/summary") as resp:
+            data = json.loads(resp.read())
+        assert data["cameras_online"] == 1
+        assert data["camera_status"]["cam_stalled"] == {"online": True, "has_frame": True}
+    finally:
+        server.stop()

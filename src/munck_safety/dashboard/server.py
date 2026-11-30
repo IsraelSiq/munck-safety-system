@@ -746,14 +746,21 @@ class FrameStore:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._frames: dict[str, tuple[int, bytes]] = {}
+        self._published_at: dict[str, float] = {}
         self._viewers: set[socket.socket] = set()
         self._closed = False
 
     def put(self, camera_id: str, jpeg_bytes: bytes) -> None:
+        now = time.monotonic()
         with self._changed:
             version = self._frames.get(camera_id, (0, b""))[0] + 1
             self._frames[camera_id] = (version, jpeg_bytes)
+            self._published_at[camera_id] = now
             self._changed.notify_all()
+
+    def last_published_at(self, camera_id: str) -> float | None:
+        with self._changed:
+            return self._published_at.get(camera_id)
 
     def wait_for_frame(self, camera_id: str, version: int) -> tuple[int, bytes] | None:
         def ready() -> bool:
@@ -1082,13 +1089,20 @@ class _Handler(BaseHTTPRequestHandler):
         camera_status = {}
         for camera_id, health in self.camera_healths.items():
             last_frame_ts = health.last_frame_ts
+            published_ts = self.frames.last_published_at(camera_id)
+            has_frame = published_ts is not None
+            capture_fresh = (
+                health.online
+                and last_frame_ts > 0
+                and now - last_frame_ts <= self.health_cfg.camera_timeout_s
+            )
+            published_fresh = (
+                published_ts is None
+                or now - published_ts <= self.health_cfg.camera_timeout_s
+            )
             camera_status[camera_id] = {
-                "online": (
-                    health.online
-                    and last_frame_ts > 0
-                    and now - last_frame_ts <= self.health_cfg.camera_timeout_s
-                ),
-                "has_frame": self.frames.get(camera_id) is not None,
+                "online": capture_fresh and published_fresh,
+                "has_frame": has_frame,
             }
         return camera_status
 

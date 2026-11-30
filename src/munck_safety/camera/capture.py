@@ -150,8 +150,6 @@ class CameraCapture:
                     try:
                         self._queue.put(f, timeout=0.1)
                     except queue.Full:
-                        with self._health_lock:
-                            self._health.last_frame_ts = time.monotonic()
                         continue
                     if self._frame_ready is not None:
                         self._frame_ready.set()
