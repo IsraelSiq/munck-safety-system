@@ -47,7 +47,7 @@ def write_json(path, obj):
 
 def setup_scene(index_path, threads):
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    operacao.build_full_simulation()
+    operacao.build_full_simulation(usar_humanos=True)
     scene = bpy.context.scene
     world = bpy.data.worlds.new("Luz ambiente")
     world.use_nodes = True

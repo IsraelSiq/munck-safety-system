@@ -10,6 +10,7 @@ FPS = 24
 TOTAL_DURATION_SEC = 180
 VELOCIDADE_BRACO = 1.0          # > 1.0 mais rápido | < 1.0 mais devagar
 CONFIGURAR_4_VIEWPORTS = True   # Divide a viewport 3D em 4 telas travadas nas câmeras
+USAR_HUMANOS = True            # False: bonecos articulados da cena original
 
 # Dimensões do caminhão (em metros)
 TOTAL_LENGTH = 10.120
@@ -194,9 +195,48 @@ def create_fixed_camera(
   return cam_obj
 
 
-def create_person(name, start_pos, collection, asset, height_m):
+def create_box_person(name, root, collection, blue_shirt):
+  shirt_name, shirt_color = (
+      ("Pessoa1_Camisa_Azul", (0.05, 0.35, 0.90)) if blue_shirt
+      else ("Pessoa2_Camisa_Verde", (0.05, 0.75, 0.25))
+  )
+  shirt = get_or_create_material(shirt_name, shirt_color, 0.0, 0.7)
+  pants = get_or_create_material("Pessoa_Calca", (0.12, 0.14, 0.20), 0.0, 0.8)
+  skin = get_or_create_material("Pessoa_Pele", (0.85, 0.68, 0.54), 0.0, 0.6)
+
+  legs = []
+  for side, sign in (("Esq", 1), ("Dir", -1)):
+    leg = create_empty(
+        f"{name}_Perna{side}_Pivot", (0.0, sign * 0.11, 0.85),
+        collection, parent=root, size=0.1,
+    )
+    create_box(
+        f"{name}_Perna{side}", (0.14, 0.14, 0.85), (0.0, 0.0, -0.425),
+        collection, pants, parent=leg,
+    )
+    legs.append(leg)
+    create_box(
+        f"{name}_Braco{side}", (0.12, 0.12, 0.56), (0.0, sign * 0.28, 1.13),
+        collection, shirt, parent=root,
+    )
+  create_box(
+      f"{name}_Tronco", (0.24, 0.42, 0.60), (0.0, 0.0, 1.15), collection, shirt, parent=root,
+  )
+  bpy.ops.mesh.primitive_uv_sphere_add(radius=0.13, location=(0.0, 0.0, 0.0))
+  head = bpy.context.active_object
+  head.name = f"{name}_Cabeca"
+  head.location = (0.0, 0.0, 1.60)
+  link_to_collection(head, collection)
+  head.data.materials.append(skin)
+  head.parent = root
+  return root, legs, None
+
+
+def create_person(name, start_pos, collection, asset, height_m, *, usar_humanos, blue_shirt):
   """Importa o ator riggeado e separa sua trajetória da animação de caminhada."""
   root = create_empty(name, start_pos, collection, size=0.35)
+  if not usar_humanos:
+    return create_box_person(name, root, collection, blue_shirt)
   previous = set(bpy.data.objects)
   bpy.ops.import_scene.gltf(filepath=str(Path(__file__).with_name("actors") / asset))
   imported = set(bpy.data.objects) - previous
@@ -223,9 +263,18 @@ def create_person(name, start_pos, collection, asset, height_m):
   return root, rig, walk
 
 
+def animate_box_legs(legs, start, end):
+  for index, frame in enumerate(range(start, end, 14)):
+    angle = math.radians(24.0) * (-1) ** index
+    kf(legs[0], "rotation_euler", angle, frame, index=1)
+    kf(legs[1], "rotation_euler", -angle, frame, index=1)
+  for leg in legs:
+    kf(leg, "rotation_euler", 0.0, end, index=1)
+
+
 def animate_person_loop(
     root,
-    rig,
+    rig_or_legs,
     walk,
     waypoints,
     start_frame,
@@ -234,7 +283,7 @@ def animate_person_loop(
 ):
   """Anima a pessoa percorrendo os pontos (fora -> atenção -> perigo -> fora) em loop."""
   t = start_frame
-  track = rig.animation_data_create().nla_tracks.new()
+  track = rig_or_legs.animation_data_create().nla_tracks.new() if walk is not None else None
 
   while t < total_frames:
     loop_start = t
@@ -253,15 +302,18 @@ def animate_person_loop(
       kf(root, "location", p1, t + dur)
       kf(root, "rotation_euler", yaw, t + dur, index=2)
 
+      if track is None:
+        animate_box_legs(rig_or_legs, t, t + dur)
       t += dur
       if t >= total_frames:
         break
 
-    strip = track.strips.new(walk.name, loop_start, walk)
-    stride_frames = (walk.frame_range[1] - walk.frame_range[0]) * 1.35 / speed_m_per_sec
-    strip.scale = 1.35 / speed_m_per_sec
-    strip.repeat = (t - loop_start) / stride_frames
-    strip.extrapolation = "HOLD"
+    if track is not None:
+      strip = track.strips.new(walk.name, loop_start, walk)
+      stride_frames = (walk.frame_range[1] - walk.frame_range[0]) * 1.35 / speed_m_per_sec
+      strip.scale = 1.35 / speed_m_per_sec
+      strip.repeat = (t - loop_start) / stride_frames
+      strip.extrapolation = "HOLD"
 
     # Pequena pausa fora da área antes de entrar de novo
     t += 36
@@ -349,7 +401,9 @@ def setup_4_camera_viewports():
 # ==============================================================================
 # CONSTRUÇÃO COMPLETA DA SIMULAÇÃO
 # ==============================================================================
-def build_full_simulation():
+def build_full_simulation(*, usar_humanos=None):
+  if usar_humanos is None:
+    usar_humanos = USAR_HUMANOS
   total_frames = FPS * TOTAL_DURATION_SEC
   scene = bpy.context.scene
   scene.render.fps = FPS
@@ -646,7 +700,10 @@ def build_full_simulation():
       (truck_center_x + 2.0, -9.0, 0.015),   # Sai para a área de atenção
       (truck_center_x - 1.5, -OUTSIDE_WAYPOINT_Y_M, 0.015),  # Sai completamente
   ]
-  p1_actor = create_person("Pessoa_1_Dir", p1_waypoints[0], col, "long-sleeve.glb", 1.75)
+  p1_actor = create_person(
+      "Pessoa_1_Dir", p1_waypoints[0], col, "long-sleeve.glb", 1.75,
+      usar_humanos=usar_humanos, blue_shirt=True,
+  )
   animate_person_loop(*p1_actor, p1_waypoints, start_frame=40, total_frames=total_frames, speed_m_per_sec=1.4)
 
   # Pessoa 2: entra pelo LADO ESQUERDO (Y positivo), intercalada
@@ -658,7 +715,10 @@ def build_full_simulation():
       (truck_center_x - 2.0, 9.0, 0.015),    # Sai para a área de atenção
       (truck_center_x + 1.5, OUTSIDE_WAYPOINT_Y_M, 0.015),   # Sai completamente
   ]
-  p2_actor = create_person("Pessoa_2_Esq", p2_waypoints[0], col, "casual.glb", 1.68)
+  p2_actor = create_person(
+      "Pessoa_2_Esq", p2_waypoints[0], col, "casual.glb", 1.68,
+      usar_humanos=usar_humanos, blue_shirt=False,
+  )
   animate_person_loop(*p2_actor, p2_waypoints, start_frame=160, total_frames=total_frames, speed_m_per_sec=1.3)
 
   scene.frame_set(1)

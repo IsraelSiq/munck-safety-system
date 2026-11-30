@@ -9,6 +9,12 @@ ou do sistema em campo.
 
 ## Render fora do CI
 
+Na demonstração interativa do Blender, `USAR_HUMANOS = True` em
+`sim/operacao.py` usa os atores riggeados de baixa complexidade. Mude para
+`False` para usar os bonecos articulados originais nas mesmas trajetórias.
+O gerador do benchmark sempre usa os atores riggeados. Na apresentação,
+reproduzir os MP4 prontos não executa o Blender ou o render novamente.
+
 Requisitos: Blender 4.2 LTS e FFmpeg com libx264. Executar na raiz do repo, com
 um diretório de saída novo. O renderer usa Cycles CPU, 8 amostras com denoise,
 640×480, 24 FPS e H.264 CRF 20. Não publique os PNG intermediários.
