@@ -28,6 +28,8 @@ def test_blender_4cameras_config_is_valid() -> None:
     assert cfg.dashboard.enabled is True
     assert cfg.dashboard.host == "127.0.0.1"
     assert cfg.dashboard.port == 8080
+    assert cfg.dashboard.allow_operation_toggle is True
+    assert all(c.loop is True for c in cfg.cameras)
     assert cfg.alarm.save_snapshots is True
     assert cfg.ppe_detector.enabled is False
 

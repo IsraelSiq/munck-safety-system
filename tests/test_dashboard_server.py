@@ -691,6 +691,13 @@ w.handleEvent({
 });
 results.attentionAfterAckedIntrusionEnds = snapshot();
 
+w.updateCamera('cam_0', {online: true, has_frame: true});
+w.handleEvent({
+  id: 920, kind: 'STREAM_LOST', camera_id: 'cam_0',
+  message: 'Stream da camera cam_0 perdido.',
+});
+results.afterStreamLostEvent = snapshot();
+
 console.log(JSON.stringify(results));
 """
 
@@ -773,3 +780,8 @@ def test_dashboard_dom_state_transitions():
     assert "show" in r["attentionAfterAckedIntrusionEnds"]["bannerClass"]
     assert "attention" in r["attentionAfterAckedIntrusionEnds"]["bannerClass"]
     assert "Pessoa #6" in r["attentionAfterAckedIntrusionEnds"]["bannerMsg"]
+
+    assert "offline" in r["afterStreamLostEvent"]["cardClass"]
+    assert "healthy" not in r["afterStreamLostEvent"]["cardClass"]
+    assert r["afterStreamLostEvent"]["cardPill"] == "Indisponível"
+    assert r["afterStreamLostEvent"]["cardOverlayShow"] is True

@@ -1,5 +1,9 @@
 # Modelagem do Munck
 
+Referência da POC local de demonstração, não uma calibração de campo.
+
+> **Rascunho — comandos e status aguardam aceite do QA.**
+
 ## Dados disponíveis — IM-45
 
 | Parâmetro | Valor |
@@ -31,6 +35,16 @@ software. Em `config/example.json`, cada câmera tem um polígono de atenção:
 câmera, um de atenção e um crítico. Não há associação automática com raio,
 alcance ou ângulo da lança. Coordenadas normalizadas `[0,1]` são relativas ao
 quadro: recalibre se a posição, a lente ou o recorte mudar.
+
+## Zonas na simulação de Israel
+
+Atenção (N1): 16 m. Perigo (N2): 5 m das bordas do caminhão.
+Na cena do [benchmark sintético](BENCHMARK.md), atenção é um **raio a
+partir do centro**; perigo é uma **margem a partir do contorno
+retangular do chassi**, sem incluir os estabilizadores. O gerador projeta
+essa geometria nas imagens. Já `config/blender_4cameras.json` guarda
+polígonos normalizados por câmera; o app não calcula nem verifica
+distâncias físicas a partir desses pontos.
 
 ## Calibração de zonas
 

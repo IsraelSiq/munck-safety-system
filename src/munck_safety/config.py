@@ -50,6 +50,7 @@ class CameraConfig(BaseModel):
     fps: int = 15
     reconnect_delay_s: float = 5.0
     max_failures: int = 10
+    loop: bool = False
 
 
 class DetectorConfig(BaseModel):

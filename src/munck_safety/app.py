@@ -20,12 +20,12 @@ from pathlib import Path
 from threading import Event, Lock
 
 from munck_safety.alarm import AlarmManager, prepare_evidence_dir
-from munck_safety.camera import CameraCapture
+from munck_safety.camera import CameraCapture, Frame
 from munck_safety.config import CameraConfig, Config
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.detector import PersonDetector
 from munck_safety.logging_cfg import configure_logging, get_logger
-from munck_safety.models import CameraHealth, EventKind, SafetyEvent, Severity
+from munck_safety.models import BGRFrame, CameraHealth, Detection, EventKind, SafetyEvent, Severity
 from munck_safety.ppe import PPEDetector, PPEMonitor
 from munck_safety.rules import RulesEngine
 from munck_safety.utils import HealthMonitor
@@ -227,9 +227,13 @@ def main(argv=None) -> int:
                     continue
                 processed_frame = True
 
-                h = camera_healths[frame.camera_id]
-                h.last_frame_ts = frame.timestamp
-                h.online = True
+                if hasattr(cap, "mark_frame_consumed"):
+                    cap.mark_frame_consumed(frame.timestamp)
+                    camera_healths[frame.camera_id] = cap.health
+                else:
+                    h = camera_healths[frame.camera_id]
+                    h.last_frame_ts = frame.timestamp
+                    h.online = True
 
                 # --- Detecção de pessoas ---
                 detections = detector.detect(frame.image, frame.camera_id)
@@ -324,7 +328,11 @@ def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) 
 
 
 def _push_frame_to_dashboard(
-    dashboard, image, camera_id: str, detections: list, cfg: Config
+    dashboard: DashboardServer,
+    image: BGRFrame,
+    camera_id: str,
+    detections: list[Detection],
+    cfg: Config,
 ) -> None:
     """Codifica frame com anotações como JPEG e envia ao dashboard para MJPEG."""
     try:
@@ -352,7 +360,7 @@ def _push_frame_to_dashboard(
         pass
 
 
-def _render_preview(frame, detections: list, cfg: Config) -> None:
+def _render_preview(frame: Frame, detections: list[Detection], cfg: Config) -> None:
     try:
         import cv2  # type: ignore[import-untyped]
         import numpy as np

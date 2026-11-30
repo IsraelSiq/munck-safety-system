@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from munck_safety.config import PPEZoneConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
+    BGRFrame,
     EventKind,
     PPEDetection,
     PPEItem,
@@ -79,7 +80,7 @@ class PPEMonitor:
         ppe_detections: list[PPEDetection],
         zone_id: str,
         camera_id: str,
-        frame: object | None = None,
+        frame: BGRFrame | None = None,
         now: float | None = None,
         track_ids: set[int] | None = None,
     ) -> None:
@@ -177,7 +178,7 @@ class PPEMonitor:
                     ))
 
     def clear_track(self, track_id: int, zone_id: str, camera_id: str = "",
-                    frame: object | None = None) -> None:
+                    frame: BGRFrame | None = None) -> None:
         """Chamado quando um track sai da zona ou câmera."""
         key = (track_id, zone_id)
         if key in self._states:
@@ -189,7 +190,7 @@ class PPEMonitor:
         state: _PPETrackState,
         zone_id: str,
         camera_id: str,
-        frame: object | None,
+        frame: BGRFrame | None,
     ) -> None:
         if state.violation_active:
             state.violation_active = False

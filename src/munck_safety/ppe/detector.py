@@ -18,11 +18,15 @@ Estratégia de fallback:
 from __future__ import annotations
 
 import time
-
-import numpy as np
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, cast
 
 from munck_safety.logging_cfg import get_logger
-from munck_safety.models import BoundingBox, Detection, PPEDetection, PPEItem
+from munck_safety.models import BGRFrame, BoundingBox, Detection, PPEDetection, PPEItem
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
+    from ultralytics.engine.results import Boxes, Results
 
 log = get_logger(__name__)
 
@@ -61,7 +65,7 @@ class PPEDetector:
 
     def detect(
         self,
-        frame: np.ndarray,
+        frame: BGRFrame,
         person_detections: list[Detection],
         camera_id: str,
     ) -> list[PPEDetection]:
@@ -104,21 +108,23 @@ class PPEDetector:
 
     def _run(
         self,
-        frame: np.ndarray,
+        frame: BGRFrame,
         person_detections: list[Detection],
         camera_id: str,
     ) -> list[PPEDetection]:
         h, w = frame.shape[:2]
         ts = time.monotonic()
 
-        results = self._model(frame, conf=self._conf, device=self._device, verbose=False)
+        results = cast("YOLO", self._model)(
+            frame, conf=self._conf, device=self._device, verbose=False
+        )
 
         # Agrupa EPIs detectados por classe
         ppe_boxes: list[tuple[PPEItem, BoundingBox, float]] = []
-        for result in results:
+        for result in cast("Iterable[Results]", results):
             if result.boxes is None:
                 continue
-            for box in result.boxes:
+            for box in cast("Iterable[Boxes]", result.boxes):
                 cls_id = int(box.cls[0].item())
                 ppe_item = _CLASS_TO_PPE.get(cls_id)
                 if ppe_item is None:
@@ -153,7 +159,7 @@ class PPEDetector:
 
         return result_list
 
-    def _load_model(self, model_path: str) -> object | None:
+    def _load_model(self, model_path: str) -> YOLO | None:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)

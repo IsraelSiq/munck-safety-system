@@ -1,7 +1,10 @@
 # Validação — Munck Safety System
 
-O roteiro valida a sinalização em camadas. Não é uma certificação nem
+O roteiro valida a sinalização da POC local de demonstração em camadas.
+Use o dashboard integrado em `127.0.0.1:8080`. Não é uma certificação nem
 autoriza uso como proteção operacional.
+
+> **Rascunho — comandos e status aguardam aceite do QA.**
 
 ## Nível 1 — Testes automatizados
 
@@ -37,7 +40,8 @@ não servem de dataset para o detector de pessoas.
 | Duas pessoas na mesma zona | Dois inícios, se confirmados como tracks distintos. |
 | Pessoa na zona / operação inativa | Sem alerta de zona; atividade de saúde ainda pode ser registrada. |
 | Desativar durante alerta ativo (perfil com opt-in) | `OPERATION_END` e fim dos alertas ativos por nível; vídeo e detecção continuam. |
-| Fim normal de MP4 | `video_finished` no log de execução; não equivale a uma queda de stream nem encerra o app. |
+| Fim normal de MP4 sem loop | `video_finished` no terminal e câmera indisponível; o app emite `STREAM_LOST` se a câmera estava online. O app e o SSE continuam ativos. |
+| Fim normal de MP4 em loop | `video_loop_restart` no terminal; a reprodução recomeça sem emitir evento de perda por causa da volta normal. |
 | EPI exigido ausente | Com modelo habilitado e resultado conclusivo durante operação ativa, `PPE_NON_COMPLIANT` após a janela configurada (padrão 5 s). Nenhum resultado associado não conta como violação. |
 | EPI volta a atender os requisitos | `PPE_COMPLIANT` se já havia violação ativa. |
 
@@ -68,6 +72,7 @@ python -m munck_safety.app --config config/poc-single-camera.json \
 ## Nível 4 — Quatro arquivos em paralelo
 
 Use a [demo com vídeos do Blender](../README.md#2-demo-com-4-câmeras-vídeos-do-blender)
+com os quatro MP4s em loop e alternância da operação pelo painel,
 ou calibre uma cópia de `config/example.json` como `config/local_4cameras.json`
 e informe seus quatro vídeos em ordem (frente esquerda, frente direita,
 traseira esquerda, traseira direita):
@@ -82,6 +87,10 @@ de atenção; use `level: "critical"` para testar intrusão e snapshot. Meça
 FPS processado por fonte, latência até o alerta, CPU/RAM e independência do
 estado entre câmeras. A ordem de quadros de cada arquivo local é preservada,
 mas não há sincronização por timestamp entre fontes.
+
+Para avaliar detecções e eventos contra uma referência sintética com as
+quatro vistas sincronizadas, use o [benchmark](BENCHMARK.md). O replay
+offline mede tempo no vídeo, não latência operacional.
 
 ## Nível 5 — RTSP local e reconexão
 

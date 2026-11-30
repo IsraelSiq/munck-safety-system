@@ -1,33 +1,26 @@
-# 🌐 Demo web local (Flask + Socket.IO)
+# Servidor web legado (Flask + Socket.IO)
 
-A demo é separada do [dashboard integrado](ARCHITECTURE.md#dashboard-integrado-http).
-O código em `src/munck_safety/web_server.py` serve `dashboard/index.html`,
+Para a **POC local de demonstração**, use o
+[dashboard integrado](ARCHITECTURE.md#dashboard-integrado-http) em
+<http://127.0.0.1:8080/> e siga o [guia de instalação](INSTALL-DEMO.md).
+
+**Não inicie o legado `web_server.py`: o servidor de desenvolvimento
+Werkzeug escuta em `0.0.0.0:5000`, em todas as interfaces, sem autenticação.**
+
+> **Rascunho — status aguardando aceite do QA.**
+
+O código legado em `src/munck_safety/web_server.py` serve `dashboard/index.html`,
 uma página HTML/JS que conecta o Socket.IO explicitamente a
 `http://localhost:5000`. O repositório não contém app React nem configuração
 de deploy Vercel; a página isolada não reproduz o backend da demo.
 
-## Executar localmente
-
-Na raiz do repositório:
-
-```bash
-python -m pip install -e '.[web]'
-python scripts/generate_test_videos.py
-python -m munck_safety.web_server --simulate
-```
-
-Abra [localhost:5000](http://localhost:5000) no próprio host. A demo usa o
-servidor de desenvolvimento Werkzeug, escuta em todas as interfaces e não
-tem autenticação; use apenas em ambiente isolado, sem publicar a porta.
-Para testar com webcam em vez de arquivos,
-use `--cameras 0` (aceita uma lista de índices, como `--cameras 0 1`).
-Sem essas opções, o servidor não abre fontes.
-
-## O que a demo mostra
+## Comportamento do legado
 
 - Quatro slots fixos (`cam_0` a `cam_3`), alimentados por MJPEG em
   `GET /camera/<camera_id>/stream`. Com `--simulate`, o player repete os
-  quatro MP4 gerados; **não** executa detecção nem regras.
+  quatro MP4 gerados; **não** executa detecção nem regras. A opção
+  `--cameras` aponta para índices de webcams; sem ela ou `--simulate`,
+  o servidor não abre fontes.
 - O servidor lê e acompanha `artifacts/events.jsonl` na raiz do projeto,
   aceita os nomes de campo atuais e legados e emite `new_event` por
   Socket.IO. Não consulta SQLite nem acompanha automaticamente caminhos

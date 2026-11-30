@@ -1,6 +1,9 @@
 # POC v0.1 — Uma câmera, uma pessoa e uma zona
 
-> Guia prático do workflow POC single-camera (v0.2.0).
+> POC local de demonstração com uma câmera (v0.2.0), no dashboard integrado em
+> `127.0.0.1:8080`.
+>
+> **Rascunho — comandos e status aguardam aceite do QA.**
 
 ## Objetivo e limites
 
@@ -96,10 +99,12 @@ em ordem, sem descartá-los quando a fila enche. Nesse caso, a leitura espera
 espaço na fila em vez de seguir o FPS do vídeo em tempo real. Webcam e RTSP
 continuam descartando o frame mais antigo quando a fila enche.
 
-Ao chegar ao fim do arquivo, a thread de captura registra `video_finished`
-e termina, mas o loop principal do app ainda pode ter frames na fila para
-processar e permanece ativo. Após confirmar os eventos esperados (ou registrar
-a rodada como incompleta), pressione `Ctrl+C` para encerrar o processo.
+Este perfil não habilita a repetição. No fim do arquivo, a captura
+registra `video_finished` e termina; o app emite `STREAM_LOST` se a
+câmera estava online. O app ainda processa os frames da fila sem
+recolocar a câmera online e continua servindo o dashboard. Após confirmar
+os eventos esperados (ou registrar a rodada como incompleta), pressione
+`Ctrl+C` para encerrar o processo.
 
 ### Negativo: pessoa fora da zona, operação ativa
 

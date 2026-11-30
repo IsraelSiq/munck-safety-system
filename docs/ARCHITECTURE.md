@@ -1,5 +1,9 @@
 # Arquitetura — Munck Safety System
 
+POC local de demonstração; dashboard integrado em `127.0.0.1:8080`.
+
+> **Rascunho — status aguardando aceite do QA.**
+
 ## Visão de alto nível
 
 ```mermaid
@@ -15,7 +19,7 @@ flowchart TD
     PPE --> Monitor["PPEMonitor"]
     Rules -->|ocupação por zona| Monitor
     Rules -->|eventos| Alarm["AlarmManager"]
-    Capture -->|perda de stream| Alarm
+    Capture -->|fonte indisponível| Alarm
     Health["HealthMonitor: modelo, câmeras, disco e heartbeat"] --> Alarm
     Monitor -->|eventos| Alarm
     Alarm --> JSONL["events.jsonl + JPG quando aplicável"]
@@ -30,11 +34,15 @@ flowchart TD
 bloqueante. Sem quadros disponíveis, aguarda a sinalização de um capturador.
 A fila comporta quatro quadros: webcam/RTSP descartam o mais antigo quando
 enche, enquanto arquivos locais esperam espaço e preservam a ordem de
-decodificação. Falhas de leitura podem iniciar reconexão; EOF reconhecido
-em arquivo gera `video_finished` e encerra só a captura, sem `STREAM_LOST`
-nesse caminho. O app ainda pode processar quadros na fila. Não há looping
-nem controle de cadência por timestamp nos arquivos. O pipeline não depende
-de Jetson nem de um número fixo de câmeras; a inferência não é em lote.
+decodificação. Falhas de leitura podem iniciar reconexão. No fim de um
+arquivo local com `loop: true`, a captura reabre o arquivo e registra
+`video_loop_restart`. Se não conseguir ler nenhum quadro, pode entrar
+na espera de reconexão. Sem repetição, o EOF registra `video_finished` e
+encerra só aquela captura: quando a fonte passa de online para offline, o
+app publica `STREAM_LOST`, mesmo em EOF normal. Quadros já na fila ainda
+são processados sem recolocar a câmera online. Não há controle de cadência
+por timestamp nem sincronização de reinícios. O pipeline não depende de
+Jetson nem de um número fixo de câmeras; a inferência não é em lote.
 
 `PersonDetector` usa `YOLO.track(..., tracker="bytetrack.yaml", persist=True)`
 com uma instância de modelo por câmera, sem compartilhar o rastreador se
@@ -94,7 +102,8 @@ quando salvo.
 de pessoas e disco livre no filesystem raiz. Emite `CAMERA_OFFLINE` por
 timeout de câmera antes online, `MODEL_UNAVAILABLE` (CRITICAL),
 `STORAGE_FULL` (WARNING) e `HEARTBEAT` (INFO). A captura pode notificar
-`STREAM_LOST` (WARNING) ao cair após estar online. O monitor calcula
+`STREAM_LOST` (WARNING) ao passar de online para offline, inclusive no
+fim de arquivo sem loop. O monitor calcula
 `FAILED` sem modelo ou sem câmeras online, `DEGRADED` com parte delas
 offline e `OK` com todas online e modelo disponível. Esses estados não são
 um endpoint de saúde do dashboard.
@@ -129,7 +138,9 @@ O replay preenche apenas o log. O painel consulta `/api/summary` a cada
 Conexão SSE, operação e estado de vídeo são indicadores distintos. Um
 cartão pode mostrar vídeo saudável, aguardar a primeira imagem ou indicar
 fonte indisponível, escurecendo o último frame se houver. O contador exige
-câmera online e frame recente segundo `camera_timeout_s`. O tempo exibido
+câmera online e frame recente segundo `camera_timeout_s`. Os eventos
+`STREAM_LOST` e `CAMERA_OFFLINE` recebidos ao vivo pelo SSE já marcam
+o cartão indisponível, sem esperar a próxima consulta. O tempo exibido
 conta desde a abertura da página. O MJPEG envia o último JPEG disponível
 ao abrir e somente versões novas depois.
 
@@ -146,15 +157,24 @@ ao abrir e somente versões novas depois.
 
 Não há autenticação nem TLS; quando ativo, o servidor integrado exige
 `localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
-exponha por proxy ou túnel. O
-[servidor opcional de demonstração](CLOUD_DEMO.md) é separado e usa Flask
-e Socket.IO.
+exponha por proxy ou túnel. Não inicie o
+[legado `web_server.py`](CLOUD_DEMO.md): é separado, usa Flask e Socket.IO
+e escuta em `0.0.0.0:5000`.
+
+## Replay do benchmark
+
+O [benchmark sintético](BENCHMARK.md) não passa pelo dashboard nem pela
+captura assíncrona do app. `munck_safety.bench` lê vídeos locais com o
+mesmo FPS e número de quadros, usa detector em CPU e alimenta o motor de
+zonas com o relógio do vídeo (`frame_idx / fps`). A saída é
+`detections.jsonl` e `events.jsonl`, usados pela avaliação contra a
+referência do Blender. Não mede a latência do dashboard ou do alarme.
 
 ## Configuração JSON
 
 | Chave | Comportamento e padrões |
 |---|---|
-| `cameras` | Lista com `camera_id` e `source` como string (índice, caminho ou URL); `width` 1280, `height` 720 e `fps` 15 solicitados ao OpenCV, sem garantia da fonte; `max_failures` 10 e `reconnect_delay_s` 5. |
+| `cameras` | Lista com `camera_id` e `source` como string (índice, caminho ou URL); `width` 1280, `height` 720 e `fps` 15 solicitados ao OpenCV, sem garantia da fonte; `max_failures` 10 e `reconnect_delay_s` 5; `loop` (false) só vale para arquivo local. |
 | `zones` | Lista com `zone_id`, `camera_id` cadastrado, `points` (mín. 3 pares `x`, `y` em [0,1]), `label` (padrão `zona`) e `level` (`critical` por padrão ou `attention`). |
 | `detector` | `model_path` (`yolo11n.pt`), `confidence_threshold` (0,45), `iou_threshold` (0,5), `device` (`cpu`). Não há opção `classes`: o detector usa a classe pessoa (0). |
 | `rules` | `confirmation_frames` (3), `cooldown_s` (10) e `hysteresis_frames` (5). |
@@ -162,7 +182,7 @@ e Socket.IO.
 | `health` | `heartbeat_interval_s` (10; também é a cadência das verificações) e `camera_timeout_s` (5). |
 | `ppe_detector` | `enabled` (false), `model_path` (`yolo11n-ppe.pt`), `confidence_threshold` (0,4), `device` (`cpu`). |
 | `ppe_zones` | Vazia por padrão; entradas com `zone_id` cadastrado em `zones`, lista `required_ppe`, `confirmation_window_s` (5) e `cooldown_s` (30). |
-| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true em `config/demo.json`). |
+| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true nos perfis `demo.json` e `blender_4cameras.json`). |
 | `log_level` | Nível do log estruturado; padrão `INFO`. |
 
 `--evidence-dir` sobrescreve `alarm.artifacts_dir` e `dashboard.db_path`.

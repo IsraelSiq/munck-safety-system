@@ -7,11 +7,15 @@ Nunca toma decisões de segurança.
 from __future__ import annotations
 
 import time
-
-import numpy as np
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, cast
 
 from munck_safety.logging_cfg import get_logger
-from munck_safety.models import BoundingBox, Detection
+from munck_safety.models import BGRFrame, BoundingBox, Detection
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
+    from ultralytics.engine.results import Boxes
 
 log = get_logger(__name__)
 
@@ -31,14 +35,19 @@ class PersonDetector:
         iou: float = 0.5,
         device: str = "cpu",
         person_class_id: int = 0,
+        *,
+        imgsz: int | None = None,
+        torch_threads: int | None = None,
     ) -> None:
         self._conf = confidence
         self._iou = iou
         self._device = device
         self._cls = person_class_id
+        self._imgsz = imgsz
+        self._torch_threads = torch_threads
         self._model_path = model_path
         self._model = self._load_model(model_path)
-        self._models: dict[str, object | None] = {}
+        self._models: dict[str, YOLO | None] = {}
         self._failing_cameras: set[str] = set()
 
     @property
@@ -50,7 +59,7 @@ class PersonDetector:
             and not self._failing_cameras
         )
 
-    def _model_for(self, camera_id: str) -> object | None:
+    def _model_for(self, camera_id: str) -> YOLO | None:
         """Retorna a instância dedicada do modelo para a câmera."""
         if self._model is None:
             return None
@@ -64,7 +73,7 @@ class PersonDetector:
                     log.error("model_unavailable", camera_id=camera_id)
         return self._models[camera_id]
 
-    def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection] | None:
+    def detect(self, frame: BGRFrame, camera_id: str) -> list[Detection] | None:
         """
         Executa inferência + tracking num frame BGR.
 
@@ -86,7 +95,7 @@ class PersonDetector:
         self._failing_cameras.discard(camera_id)
         return detections
 
-    def _run(self, model, frame: np.ndarray, camera_id: str) -> list[Detection]:
+    def _run(self, model: YOLO, frame: BGRFrame, camera_id: str) -> list[Detection]:
         h, w = frame.shape[:2]
         ts = time.monotonic()
 
@@ -99,13 +108,14 @@ class PersonDetector:
             tracker="bytetrack.yaml",
             persist=True,
             verbose=False,
+            **({"imgsz": self._imgsz} if self._imgsz is not None else {}),
         )
 
         detections: list[Detection] = []
         for result in results:
             if result.boxes is None:
                 continue
-            for box in result.boxes:
+            for box in cast("Iterable[Boxes]", result.boxes):
                 if box.id is None:
                     continue
                 track_id = int(box.id.item())
@@ -123,10 +133,18 @@ class PersonDetector:
                 ))
         return detections
 
-    def _load_model(self, model_path: str) -> object | None:
+    def _load_model(self, model_path: str) -> YOLO | None:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)
+            if (threads := self._torch_threads) is not None:
+                import torch
+
+                def restore_threads(_predictor: object) -> None:
+                    if torch.get_num_threads() != threads:
+                        torch.set_num_threads(threads)
+
+                model.add_callback("on_predict_start", restore_threads)
             log.info("model_loaded", path=model_path, device=self._device)
             return model
         except Exception as exc:

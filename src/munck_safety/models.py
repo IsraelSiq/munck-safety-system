@@ -10,6 +10,11 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 
+import numpy as np
+from numpy.typing import NDArray
+
+BGRFrame = NDArray[np.integer | np.floating]
+
 # ---------------------------------------------------------------------------
 # Enums
 # ---------------------------------------------------------------------------
@@ -125,7 +130,7 @@ class SafetyEvent:
     zone_id: str | None
     message: str
     timestamp: float = field(default_factory=time.time)
-    frame: object | None = field(default=None, repr=False)
+    frame: BGRFrame | None = field(default=None, repr=False)
 
 
 # ---------------------------------------------------------------------------

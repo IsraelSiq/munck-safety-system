@@ -126,3 +126,153 @@ def test_finite_video_can_stop_with_a_full_queue(numbered_clip, monkeypatch):
         capture.stop()
     assert not capture._thread.is_alive()
     cap.release.assert_called_once()
+
+
+def _write_short_clip(path: Path, count: int = 5) -> None:
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 15, (64, 32))
+    assert writer.isOpened()
+    try:
+        for number in range(count):
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            for bit in range(8):
+                if number & (1 << bit):
+                    image[:, bit * 8:(bit + 1) * 8] = 255
+            writer.write(image)
+    finally:
+        writer.release()
+
+
+def test_finite_video_without_loop_notifies_offline_on_eof(tmp_path):
+    clip = tmp_path / "short.avi"
+    _write_short_clip(clip, count=4)
+    transitions: list[bool] = []
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_eof", source=str(clip), loop=False),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+    capture.start()
+    try:
+        frames = []
+        while (frame := capture.get_frame(timeout=0.5)) is not None:
+            frames.append(frame_number(frame.image))
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert frames == [0, 1, 2, 3]
+    assert transitions == [True, False]
+    assert capture.health.online is False
+
+
+def test_finite_video_with_loop_restarts_from_first_frame(tmp_path):
+    clip = tmp_path / "loop.avi"
+    _write_short_clip(clip, count=4)
+    transitions: list[bool] = []
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_loop", source=str(clip), loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+    capture.start()
+    try:
+        seen: list[int] = []
+        while len(seen) < 9:
+            frame = capture.get_frame(timeout=2.0)
+            assert frame is not None
+            seen.append(frame_number(frame.image))
+    finally:
+        capture.stop()
+
+    assert seen == [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    assert transitions == [True]
+
+
+@pytest.mark.parametrize("source", ["0", "rtsp://camera.example/video"])
+def test_loop_is_ignored_for_non_file_sources(source, monkeypatch):
+    cap = Mock()
+    cap.read.return_value = (False, None)
+    cap.get.return_value = 10
+    transitions: list[bool] = []
+    waits = 0
+
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_live", source=source, loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+
+    def wait_once() -> None:
+        nonlocal waits
+        waits += 1
+        capture._stop_event.set()
+
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+    monkeypatch.setattr(capture, "_wait_reconnect", wait_once)
+
+    capture.start()
+    try:
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert waits == 1
+    assert transitions == [True, False]
+    assert capture.health.online is False
+
+
+def test_loop_waits_reconnect_when_reopened_file_yields_no_frames(tmp_path, monkeypatch):
+    clip = tmp_path / "empty_reopen.avi"
+    clip.write_bytes(b"placeholder")
+    cap = Mock()
+    cap.read.return_value = (False, None)
+    cap.get.return_value = 5
+    transitions: list[bool] = []
+    waits = 0
+
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_empty", source=str(clip), loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+
+    def wait_once() -> None:
+        nonlocal waits
+        waits += 1
+        capture._stop_event.set()
+
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+    monkeypatch.setattr(capture, "_wait_reconnect", wait_once)
+
+    capture.start()
+    try:
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert waits == 1
+    assert transitions == [True, False]
+    assert capture.health.online is False
+
+
+def test_concurrent_mark_frame_consumed_cannot_override_eof_offline():
+    import threading
+
+    for _ in range(50):
+        capture = CameraCapture(CameraConfig(camera_id="cam_race", source="video.mp4"))
+        capture._mark_online()
+        barrier = threading.Barrier(2)
+
+        def finish_eof(b=barrier, c=capture) -> None:
+            b.wait()
+            c._mark_offline(finished=True)
+
+        def consume(b=barrier, c=capture) -> None:
+            b.wait()
+            c.mark_frame_consumed(time.monotonic())
+
+        t1 = threading.Thread(target=finish_eof)
+        t2 = threading.Thread(target=consume)
+        t1.start()
+        t2.start()
+        t1.join(timeout=2)
+        t2.join(timeout=2)
+
+        assert capture.finished is True
+        assert capture.health.online is False

@@ -1,14 +1,19 @@
 # Roadmap — Munck Safety System
 
+Escopo: POC local de demonstração, com dashboard em `127.0.0.1:8080`.
+
+> **Rascunho — status aguardando aceite do QA.**
+
 ## Disponível no repositório (pacote v0.2.0)
 
 - [x] POC de uma câmera com zonas por câmera, confirmação, histerese e cooldown.
 - [x] Níveis de atenção e perigo, com respostas sonoras condicionadas ao backend.
-- [x] Suporte a múltiplas fontes com captura independente por câmera; script para testar quatro arquivos sem looping no pipeline principal.
+- [x] Suporte a múltiplas fontes com captura independente por câmera; repetição opcional de arquivos locais.
 - [x] Evidências em JSONL, snapshots e SQLite com retenção; CLI para isolar a pasta de evidências.
 - [x] Dashboard integrado em loopback com MJPEG, SSE e exportação CSV, e demo web local separada com player em loop.
 - [x] Estado da operação, da conexão e do vídeo visíveis separadamente, alertas ativos N1/N2 e controle local da operação com opt-in.
-- [x] Demo reproduzível com dependências travadas e opção de quatro vídeos do Blender distribuídos fora do Git.
+- [x] Demo com dependências travadas e perfil de quatro vídeos do Blender em loop; os MP4s ficam em `videos/blender/`, fora do Git, e são conferidos pelo manifesto `scripts/blender-4cameras-checksums.txt`.
+- [x] [Benchmark sintético](BENCHMARK.md) com gerador Blender, replay sincronizado e relatório. Os jobs dependem da configuração dos assets de cada perfil.
 - [x] Monitor de EPI por zona implementado, desabilitado por padrão e dependente de pesos compatíveis.
 - [x] Suíte automatizada para regras, saúde, EPI, configuração, persistência, CLI e dashboard; CI com cobertura mínima de 81%, Ruff obrigatório e auditoria de dependências.
 
