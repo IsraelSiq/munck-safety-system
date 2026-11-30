@@ -184,3 +184,68 @@ def test_finite_video_with_loop_restarts_from_first_frame(tmp_path):
 
     assert seen == [0, 1, 2, 3, 0, 1, 2, 3, 0]
     assert transitions == [True]
+
+
+@pytest.mark.parametrize("source", ["0", "rtsp://camera.example/video"])
+def test_loop_is_ignored_for_non_file_sources(source, monkeypatch):
+    cap = Mock()
+    cap.read.return_value = (False, None)
+    cap.get.return_value = 10
+    transitions: list[bool] = []
+    waits = 0
+
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_live", source=source, loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+
+    def wait_once() -> None:
+        nonlocal waits
+        waits += 1
+        capture._stop_event.set()
+
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+    monkeypatch.setattr(capture, "_wait_reconnect", wait_once)
+
+    capture.start()
+    try:
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert waits == 1
+    assert transitions == [True, False]
+    assert capture.health.online is False
+
+
+def test_loop_waits_reconnect_when_reopened_file_yields_no_frames(tmp_path, monkeypatch):
+    clip = tmp_path / "empty_reopen.avi"
+    clip.write_bytes(b"placeholder")
+    cap = Mock()
+    cap.read.return_value = (False, None)
+    cap.get.return_value = 5
+    transitions: list[bool] = []
+    waits = 0
+
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_empty", source=str(clip), loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+
+    def wait_once() -> None:
+        nonlocal waits
+        waits += 1
+        capture._stop_event.set()
+
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+    monkeypatch.setattr(capture, "_wait_reconnect", wait_once)
+
+    capture.start()
+    try:
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert waits == 1
+    assert transitions == [True, False]
+    assert capture.health.online is False

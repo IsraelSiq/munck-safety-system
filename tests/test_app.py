@@ -587,6 +587,101 @@ def test_demo_profile_opts_in_to_operation_toggle_while_default_stays_disabled()
     assert Config.from_file("config/example.json").dashboard.allow_operation_toggle is False
 
 
+def test_main_keeps_camera_offline_after_eof_when_draining_queued_frames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consumir frames enfileirados apos EOF nao pode remarcar a camera como online."""
+    import cv2
+
+    clip = tmp_path / "three_frames.avi"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"MJPG"), 15, (64, 32))
+    assert writer.isOpened()
+    try:
+        for _ in range(3):
+            writer.write(np.zeros((32, 64, 3), dtype=np.uint8))
+    finally:
+        writer.release()
+
+    cfg = Config(
+        cameras=[CameraConfig(camera_id="cam_0", source=str(clip), loop=False)],
+        zones=[],
+    )
+    cfg.dashboard.enabled = True
+    cfg.alarm.artifacts_dir = str(tmp_path / "artifacts")
+    cfg.dashboard.db_path = str(tmp_path / "artifacts" / "events.db")
+
+    events: list[EventKind] = []
+    observed_healths: dict[str, object] = {}
+    captures_created: list[CameraCapture] = []
+    shutdown = None
+    drained_frames = 0
+
+    def register_signal(sig, handler) -> None:
+        nonlocal shutdown
+        if sig == app.signal.SIGINT:
+            shutdown = handler
+
+    def make_capture(cam_cfg, **kwargs) -> CameraCapture:
+        cap = CameraCapture(cam_cfg, **kwargs)
+        captures_created.append(cap)
+        return cap
+
+    def fake_dashboard(*args, **kwargs):
+        observed_healths["camera_healths"] = kwargs["camera_healths"]
+        return Mock()
+
+    def detect(image, camera_id: str) -> list:
+        nonlocal drained_frames
+        drained_frames += 1
+        return []
+
+    def wait_after_drain(timeout: float) -> bool:
+        if captures_created and captures_created[0].finished and drained_frames >= 3:
+            assert shutdown is not None
+            shutdown(app.signal.SIGINT, None)
+        return False
+
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: cfg), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "DashboardServer", fake_dashboard)
+    monkeypatch.setattr(
+        app,
+        "AlarmManager",
+        lambda *args, **kwargs: SimpleNamespace(
+            handle=lambda ev: (events.append(ev.kind), len(events))[1],
+            purge_older_than=lambda cutoff_ts: None,
+        ),
+    )
+    monkeypatch.setattr(app, "HealthMonitor", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(
+        app, "PersonDetector", lambda **kwargs: Mock(available=True, detect=detect)
+    )
+    monkeypatch.setattr(app, "PPEMonitor", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "CameraCapture", make_capture)
+    monkeypatch.setattr(app.signal, "signal", register_signal)
+
+    orig_start = CameraCapture.start
+
+    def start_and_wait_eof(self: CameraCapture) -> None:
+        orig_start(self)
+        self._thread.join(timeout=3)
+        assert self.finished is True
+
+    monkeypatch.setattr(CameraCapture, "start", start_and_wait_eof)
+    monkeypatch.setattr(app, "Event", lambda: SimpleNamespace(
+        set=lambda: None, clear=lambda: None, wait=wait_after_drain
+    ))
+
+    assert app.main(["--config", "unused.json"]) == 0
+    assert drained_frames == 3
+    assert events.count(EventKind.STREAM_LOST) == 1
+    assert observed_healths["camera_healths"]["cam_0"].online is False
+
+
 def _scalar(value: float) -> SimpleNamespace:
     """Imita um tensor escalar do ultralytics (`.item()`)."""
     return SimpleNamespace(item=lambda: value)

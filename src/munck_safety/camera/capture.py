@@ -55,6 +55,7 @@ class CameraCapture:
         self._health = CameraHealth(
             camera_id=cfg.camera_id, online=False, last_frame_ts=0.0
         )
+        self._finished = False
 
     def start(self) -> None:
         self._thread.start()
@@ -76,6 +77,10 @@ class CameraCapture:
     def health(self) -> CameraHealth:
         return self._health
 
+    @property
+    def finished(self) -> bool:
+        return self._finished
+
     def _run(self) -> None:
         source = self._parse_source(self.cfg.source)
         while not self._stop_event.is_set():
@@ -86,34 +91,45 @@ class CameraCapture:
                 continue
             self._mark_online()
             finite_file = isinstance(source, str) and isfile(source)
-            eof = self._capture_loop(cap, finite_file=finite_file)
+            eof, read_any_frame = self._capture_loop(cap, finite_file=finite_file)
             cap.release()
             if eof:
-                if self.cfg.loop and not self._stop_event.is_set():
+                if finite_file and self.cfg.loop and not self._stop_event.is_set():
+                    if not read_any_frame:
+                        log.warning("video_loop_empty", camera_id=self.cfg.camera_id)
+                        self._mark_offline()
+                        self._wait_reconnect()
+                        continue
                     log.info("video_loop_restart", camera_id=self.cfg.camera_id)
                     continue
-                log.info("video_finished", camera_id=self.cfg.camera_id)
-                self._mark_offline()
-                return
+                if finite_file:
+                    log.info("video_finished", camera_id=self.cfg.camera_id)
+                    self._finished = True
+                    self._mark_offline()
+                    return
             if not self._stop_event.is_set():
                 log.warning("stream_lost", camera_id=self.cfg.camera_id)
                 self._mark_offline()
                 self._wait_reconnect()
 
-    def _capture_loop(self, cap: cv2.VideoCapture, *, finite_file: bool = False) -> bool:
-        """Le frames ate falhar/parar. Retorna True se foi fim de arquivo."""
+    def _capture_loop(
+        self, cap: cv2.VideoCapture, *, finite_file: bool = False
+    ) -> tuple[bool, bool]:
+        """Le frames ate falhar/parar. Retorna (eof, leu_algum_frame)."""
         failures = 0
+        read_any_frame = False
         while not self._stop_event.is_set():
             ok, frame = cap.read()
             if not ok or frame is None:
                 if self._at_eof(cap):
-                    return True
+                    return True, read_any_frame
                 failures += 1
                 self._health.consecutive_failures = failures
                 if failures >= self.cfg.max_failures:
-                    return False
+                    return False, read_any_frame
                 time.sleep(0.05)
                 continue
+            read_any_frame = True
             failures = 0
             self._health.consecutive_failures = 0
             self._health.last_frame_ts = time.monotonic()
@@ -135,7 +151,7 @@ class CameraCapture:
             self._queue.put_nowait(f)
             if self._frame_ready is not None:
                 self._frame_ready.set()
-        return False
+        return False, read_any_frame
 
     @staticmethod
     def _at_eof(cap: cv2.VideoCapture) -> bool:
