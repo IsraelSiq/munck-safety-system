@@ -98,12 +98,14 @@ def test_main_wires_evidence_dir_to_components(
         get_operation_active=None,
         set_operation_active=None,
         get_active_alerts=None,
+        get_model_available=None,
     ) -> Mock:
         assert list(camera_healths) == [camera.camera_id for camera in poc_config.cameras]
         assert health_cfg is poc_config.health
         assert callable(get_operation_active)
         assert set_operation_active is None
         assert callable(get_active_alerts)
+        assert callable(get_model_available)
         observed["dashboard_artifacts"] = artifacts_dir
         return dashboard
 

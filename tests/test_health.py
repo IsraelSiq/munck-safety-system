@@ -132,3 +132,28 @@ class TestHeartbeat:
 
         hb = [e for e in events if e.kind == EventKind.HEARTBEAT]
         assert len(hb) == 1
+
+
+class TestStartupFirstFrameGrace:
+    def test_camera_online_without_first_frame_does_not_timeout_prematurely(self):
+        events: list[SafetyEvent] = []
+        monitor = make_monitor(events)
+        t0 = 1000.0
+        cam = make_cam("cam_start", online=True, last_frame_ts=0.0)
+
+        # Tick imediato na partida (ex.: falha de modelo 10ms após camera_online)
+        monitor.tick([cam], model_available=False, now=t0)
+        assert cam.online is True
+        assert not [e for e in events if e.kind == EventKind.CAMERA_OFFLINE]
+
+        # Ainda dentro da janela de 5s
+        monitor.tick([cam], model_available=False, now=t0 + 4.0)
+        assert cam.online is True
+        assert not [e for e in events if e.kind == EventKind.CAMERA_OFFLINE]
+
+        # Após camera_timeout_s sem primeiro frame, deve disparar CAMERA_OFFLINE
+        monitor.tick([cam], model_available=False, now=t0 + 6.0)
+        assert cam.online is False
+        offline = [e for e in events if e.kind == EventKind.CAMERA_OFFLINE]
+        assert len(offline) == 1
+        assert offline[0].camera_id == "cam_start"

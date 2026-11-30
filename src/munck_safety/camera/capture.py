@@ -84,10 +84,12 @@ class CameraCapture:
 
     def mark_frame_consumed(self, timestamp: float) -> None:
         """Atualiza timestamp do frame e só marca online se a captura não encerrou."""
+        now = time.monotonic()
         with self._health_lock:
-            self._health.last_frame_ts = timestamp
-            if not self._finished:
-                self._health.online = True
+            if self._finished:
+                return
+            self._health.last_frame_ts = max(self._health.last_frame_ts, timestamp, now)
+            self._health.online = True
 
     def _run(self) -> None:
         source = self._parse_source(self.cfg.source)
@@ -138,15 +140,18 @@ class CameraCapture:
                 continue
             read_any_frame = True
             failures = 0
-            self._health.consecutive_failures = 0
-            self._health.last_frame_ts = time.monotonic()
-            f = Frame(camera_id=self.cfg.camera_id, image=frame,
-                      timestamp=self._health.last_frame_ts)
+            now = time.monotonic()
+            with self._health_lock:
+                self._health.consecutive_failures = 0
+                self._health.last_frame_ts = now
+            f = Frame(camera_id=self.cfg.camera_id, image=frame, timestamp=now)
             if finite_file:
                 while not self._stop_event.is_set():
                     try:
                         self._queue.put(f, timeout=0.1)
                     except queue.Full:
+                        with self._health_lock:
+                            self._health.last_frame_ts = time.monotonic()
                         continue
                     if self._frame_ready is not None:
                         self._frame_ready.set()
@@ -190,6 +195,8 @@ class CameraCapture:
             was_online = self._health.online
             self._health.online = True
             self._health.consecutive_failures = 0
+            if not was_online:
+                self._health.online_since = time.monotonic()
         if not was_online:
             log.info("camera_online", camera_id=self.cfg.camera_id)
             if self._on_health:

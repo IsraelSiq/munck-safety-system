@@ -595,6 +595,13 @@ function snapshot() {
     cardStatus: card ? card.querySelector('.cam-status').textContent : null,
     cardOverlayShow: card ? card.querySelector('.cam-overlay').classList.contains('show') : null,
     cardOverlayText: card ? card.querySelector('.cam-overlay').textContent : null,
+    cardImgSrc: (
+      card && card.querySelector('img')
+        ? card.querySelector('img').getAttribute('src')
+        : null
+    ),
+    modelBannerShow: d.getElementById('model-banner').classList.contains('show'),
+    opBadgeClass: d.getElementById('op-badge').className,
   };
 }
 
@@ -667,6 +674,7 @@ results.replayIgnoredForLiveState = snapshot();
 results.replayLogAdded = d.getElementById('log-list').children.length - logsBeforeReplay;
 
 // Sincronizacao do servidor via /api/summary reconstroi alertas ativos
+w.updateCamera('cam_0', {online: true, has_frame: true});
 w.syncActiveAlerts([
   {kind: 'INTRUSION_START', camera_id: 'cam_0', zone_id: 'zona_perigo', track_id: 9},
 ]);
@@ -697,6 +705,36 @@ w.handleEvent({
   message: 'Stream da camera cam_0 perdido.',
 });
 results.afterStreamLostEvent = snapshot();
+
+// Blocker 3: EOF with active intrusion must NOT show live red banner or red camera border
+w.updateCamera('cam_0', {online: true, has_frame: true});
+w.handleEvent({kind: 'OPERATION_START', id: 925, message: 'Operacao iniciada.'});
+w.handleEvent({
+  id: 926, kind: 'INTRUSION_START', camera_id: 'cam_0', zone_id: 'zona_perigo',
+  track_id: 7, message: 'PERIGO IMINENTE: pessoa #7',
+});
+w.handleEvent({
+  id: 927, kind: 'STREAM_LOST', camera_id: 'cam_0',
+  message: 'Stream da camera cam_0 perdido.',
+});
+results.intrusionAfterEofOffline = snapshot();
+
+// Blocker 2: SSE reconnect after restart refreshes MJPEG img.src even without .offline
+w.updateCamera('cam_0', {online: true, has_frame: true});
+const imgBeforeRestart = d.getElementById('cam-cam_0').querySelector('img').getAttribute('src');
+esInstance.onerror();
+w.connectSSE();
+esInstance.onopen();
+w.updateCamera('cam_0', {online: true, has_frame: true});
+results.imgBeforeRestart = imgBeforeRestart;
+results.imgAfterSseReconnect = snapshot().cardImgSrc;
+
+// Blocker 4: MODEL_UNAVAILABLE -> persistent banner + non-green degraded operation badge
+w.handleEvent({
+  id: 930, kind: 'MODEL_UNAVAILABLE',
+  message: 'Modelo de deteccao indisponivel.',
+});
+results.modelUnavailable = snapshot();
 
 console.log(JSON.stringify(results));
 """
@@ -785,3 +823,59 @@ def test_dashboard_dom_state_transitions():
     assert "healthy" not in r["afterStreamLostEvent"]["cardClass"]
     assert r["afterStreamLostEvent"]["cardPill"] == "Indisponível"
     assert r["afterStreamLostEvent"]["cardOverlayShow"] is True
+
+    # Blocker 3: stale alert banner on offline camera, no live red alarm class
+    assert "stale" in r["intrusionAfterEofOffline"]["bannerClass"]
+    assert "critical" not in r["intrusionAfterEofOffline"]["bannerClass"]
+    assert "Último estado conhecido" in r["intrusionAfterEofOffline"]["bannerMsg"]
+    assert "alarm" not in r["intrusionAfterEofOffline"]["cardClass"]
+    assert "offline" in r["intrusionAfterEofOffline"]["cardClass"]
+
+    # Blocker 2: MJPEG img.src reloaded on SSE reconnect after disconnect
+    assert r["imgAfterSseReconnect"] != r["imgBeforeRestart"]
+    assert "?r=" in r["imgAfterSseReconnect"]
+
+    # Blocker 4: persistent model banner + red degraded operation badge
+    assert r["modelUnavailable"]["modelBannerShow"] is True
+    assert "err" in r["modelUnavailable"]["opBadgeClass"]
+    assert "ok" not in r["modelUnavailable"]["opBadgeClass"]
+    assert "modelo indisponível" in r["modelUnavailable"]["opBadge"]
+
+
+def test_missing_snapshot_returns_portuguese_html_404_for_browser(running_server):
+    _, cfg, _ = running_server
+    req = urllib.request.Request(
+        f"http://{cfg.host}:{cfg.port}/snapshots/snapshot_inexistente.jpg",
+        headers={"Accept": "text/html,application/xhtml+xml"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req, timeout=5)
+    err = exc_info.value
+    assert err.code == 404
+    assert "text/html" in err.headers["Content-Type"]
+    body = err.read().decode("utf-8")
+    assert "Evidência indisponível" in body
+    assert 'href="/"' in body
+
+
+def test_summary_exposes_model_available_and_uptime(tmp_path):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+    cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+    server = DashboardServer(
+        store, cfg, str(tmp_path),
+        get_model_available=lambda: False,
+    )
+    server.start()
+    try:
+        with _get(cfg, "/api/summary") as resp:
+            data = json.loads(resp.read())
+        assert data["model_available"] is False
+        assert isinstance(data["uptime_s"], (int, float))
+        assert data["uptime_s"] >= 0.0
+    finally:
+        server.stop()
+
+
+def test_log_timestamp_contrast_and_portuguese_uptime_label():
+    assert ".log-item .time{color:#cbd5e1;" in dashboard_server._HTML
+    assert "<h3>Tempo ativo</h3>" in dashboard_server._HTML
