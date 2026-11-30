@@ -44,14 +44,17 @@ O [benchmark sintético](BENCHMARK.md) usa as zonas aprovadas por Israel:
 - **Perigo (N2):** área até 5 m das bordas do chassi, sem incluir os
   estabilizadores na medição.
 
-O gerador projeta essa geometria nas imagens. Já
-`config/blender_4cameras.json` guarda polígonos normalizados por câmera;
+O gerador `sim/gerar.py` projeta nas imagens a geometria de
+`sim/operacao.py`. Já `config/blender_4cameras.json` guarda polígonos
+normalizados por câmera;
 o app não calcula nem verifica distâncias físicas a partir desses pontos.
 
 ## Calibração de zonas
 
+Use o [ambiente GUI separado](INSTALL-DEMO.md#preview-e-calibração-opcionais-com-interface-gráfica).
+
 ```bash
-python scripts/calibrate_zone.py \
+artifacts/gui-venv/bin/python scripts/calibrate_zone.py \
     --source 0 \
     --camera-id cam_frente_esq \
     --zone-id zona_frente_esq \

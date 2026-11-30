@@ -7,7 +7,9 @@
 para campo, não tem validação operacional nem certificação de segurança e não
 deve ser usado como proteção de pessoas. Use o dashboard integrado em
 [127.0.0.1:8080](http://127.0.0.1:8080/). **Não inicie o legado
-`web_server.py`: ele escuta em `0.0.0.0:5000`, em todas as interfaces.**
+`web_server.py`**: ele roda separadamente na porta 5000, sem autenticação.
+O padrão é `127.0.0.1:5000`; `MUNCK_WEB_HOST=0.0.0.0` o expõe em todas
+as interfaces.
 
 > **Rascunho — comandos e status aguardam aceite do QA.**
 
@@ -22,9 +24,9 @@ deve ser usado como proteção de pessoas. Use o dashboard integrado em
 | **Retenção de evidências** | ✅ IMPLEMENTADO | Eventos, snapshots e JSONL descartados após `retention_days` |
 | **Demo com 4 câmeras** | ✅ DISPONÍVEL | `config/blender_4cameras.json` com vídeos do Blender fora do Git |
 | **EPI (PPE)** | 🧪 EXPERIMENTAL | Código presente; desabilitado por padrão, sem modelo no repositório |
-| **Jetson Orin Nano** | 📋 PRÓXIMO | TensorRT, aguardando hardware |
+| **Jetson Orin Nano** | 📋 A VALIDAR | Sem resultados de desempenho em hardware nem pipeline TensorRT dedicado |
 | **CI** | ✅ ATIVO | GitHub Actions: pytest com cobertura mínima de 81%, Ruff e pip-audit |
-| **Benchmark sintético** | ✅ IMPLEMENTADO | Render Blender, replay sincronizado em CPU e métricas; jobs dependem dos assets |
+| **Benchmark sintético** | ✅ IMPLEMENTADO | Cena Blender, gabarito, replay determinístico em CPU e métricas; vídeos completos do benchmark e resultados finais ainda não publicados |
 
 ## 🎯 Arquitetura de Zonas
 
@@ -53,7 +55,7 @@ caixa da pessoa precisa estar estritamente dentro do polígono; a borda não
 conta. Por padrão são 3 quadros processados para confirmar a entrada, 5 sem
 o track na zona para confirmar a saída e 10 s de cooldown por zona e track.
 
-## 🏃 Quick Start
+## 🏃 Início rápido
 
 ### 1. Demo local travada (1 câmera simulada, CPU)
 
@@ -65,7 +67,9 @@ bash scripts/setup_demo.sh
 SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/demo.json --operation-active
 ```
 
-`scripts/setup_demo.sh` cria a `.venv` a partir de `uv.lock` (`uv sync --locked`),
+Abra [127.0.0.1:8080](http://127.0.0.1:8080/) para ver a câmera simulada;
+o clipe repete até você parar o app com Ctrl+C. `scripts/setup_demo.sh`
+cria a `.venv` a partir de `uv.lock` (`uv sync --locked`),
 roda `pip check` e baixa o peso `yolo11n.pt` e um clipe de amostra para `videos/`,
 conferindo o SHA-256 de cada arquivo contra `scripts/demo-assets.txt`. Detalhes em
 [docs/INSTALL-DEMO.md](docs/INSTALL-DEMO.md).
@@ -79,14 +83,16 @@ arquivos como `OK`:
 
 ```bash
 bash scripts/setup_demo.sh   # instala a .venv e baixa os ativos da demo de uma câmera
-sha256sum --check scripts/blender-4cameras-checksums.txt
-SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/blender_4cameras.json --operation-active
+sha256sum --check scripts/blender-4cameras-checksums.txt &&
+  SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/blender_4cameras.json \
+    --evidence-dir "artifacts/demo-blender-$(date +%s)" --operation-active
 ```
 
 O manifesto `scripts/blender-4cameras-checksums.txt` lista `cam_frente_esq.mp4`,
 `cam_frente_dir.mp4`, `cam_tras_esq.mp4` e `cam_tras_dir.mp4`. A configuração
-tem uma zona N1 e uma N2 por câmera, snapshots ligados, EPI desligado e grava
-evidências em `artifacts/blender_4cameras/`. O perfil já habilita o controle
+tem uma zona N1 e uma N2 por câmera, snapshots ligados e EPI desligado.
+O exemplo usa uma pasta de evidências por rodada; sem `--evidence-dir`, o
+perfil usa `artifacts/blender_4cameras/`. O perfil já habilita o controle
 de operação e repete cada MP4 ao terminar, sem sincronizar os reinícios.
 Encerre com Ctrl+C. Veja o [roteiro da demonstração](docs/ROTEIRO_DEMO_POC.md).
 
@@ -94,12 +100,6 @@ Encerre com Ctrl+C. Veja o [roteiro da demonstração](docs/ROTEIRO_DEMO_POC.md)
 
 ```bash
 .venv/bin/munck-safety --config config/1camera_two_zones.json --operation-active
-```
-
-### 4. Dashboard
-
-```
-http://127.0.0.1:8080
 ```
 
 ### Opções do app
@@ -126,10 +126,13 @@ Endpoints: `/`, `/api/events`, `/api/summary`, `/api/export.csv`,
 `/snapshots/` serve apenas JPEGs da pasta `snapshots/` que estão registrados em
 um evento.
 
-O painel mostra o estado da operação, da conexão SSE e de cada câmera
-separadamente. A faixa âmbar é de atenção (N1); a vermelha é de intrusão (N2)
-e tem prioridade. **Reconhecer** oculta o nível exibido no navegador, sem
-encerrar o alerta nem desativar a operação.
+O painel separa operação, disponibilidade do modelo, conexão SSE e estado
+do vídeo. Uma câmera pode ficar indisponível na tela se o JPEG parar de
+atualizar, mesmo com captura ativa. Alertas associados a câmera indisponível
+aparecem como **Último estado conhecido** quando não há alerta ao vivo na
+faixa. Entre alertas ao vivo, N2 (vermelho) tem prioridade sobre N1 (âmbar).
+**Reconhecer** oculta o nível exibido no navegador, sem encerrar o alerta
+nem desativar a operação.
 
 Quando `dashboard.allow_operation_toggle` é `true`, a página pode ativar
 ou desativar as regras via `POST /api/operation`; esse controle local está
@@ -168,9 +171,10 @@ entrada para a lista `zones`:
 
 IDs de câmera e de zona repetidos são recusados ao carregar a configuração.
 
-Calibre os polígonos com (requer o ambiente GUI descrito em [docs/INSTALL-DEMO.md](docs/INSTALL-DEMO.md)):
+Calibre os polígonos no ambiente GUI descrito no
+[guia de instalação](docs/INSTALL-DEMO.md):
 ```bash
-python scripts/calibrate_zone.py --source <video_ou_camera> --camera-id cam_0
+artifacts/gui-venv/bin/python scripts/calibrate_zone.py --source 0 --camera-id cam_0
 ```
 
 ## 🔊 Comportamento de Alarme
@@ -191,15 +195,29 @@ Câmera (thread/câmera)
   → DashboardServer (MJPEG + SSE, 127.0.0.1:8080)
 ```
 
-Veja a [arquitetura e a API](docs/ARCHITECTURE.md), o [roteiro da POC com
-uma câmera](docs/POC-v0.1.md) e a [demo Flask opcional](docs/CLOUD_DEMO.md),
-separada do dashboard integrado.
+### Estrutura do repositório
+
+| Caminho | Conteúdo |
+|---|---|
+| `src/munck_safety/` | Captura, detecção, regras, evidências, dashboard integrado e replay offline |
+| `config/` | Perfis JSON para as demos e fontes próprias |
+| `scripts/` | Instalação, calibração, manifestos de ativos e avaliação do benchmark |
+| `sim/` | Cena Blender, atores e gerador do gabarito sintético |
+| `tests/` | Testes automatizados |
+| `dashboard/` | Página do legado Flask, não usada pelo dashboard integrado |
 
 ## 🧪 Testes e CI
 
+Na raiz do clone, instale as dependências de desenvolvimento e rode os checks:
+
 ```bash
+uv sync --locked --python 3.12 --extra dev --no-install-project
 PYTHONPATH=src .venv/bin/python -m pytest tests -q --cov=munck_safety --cov-fail-under=81
+.venv/bin/ruff check .
 ```
+
+Esse comando de instalação prepara os testes a partir do código-fonte.
+Para instalar o executável da demo, use `scripts/setup_demo.sh`.
 
 O workflow **Python CI** (`.github/workflows/ci.yml`) roda em push e PR para `main`
 com Python 3.12: instala as dependências de `uv.lock`, gera e instala o wheel,
@@ -207,9 +225,11 @@ valida `config/demo.json` e `scripts/setup_demo.sh`, roda o pytest com
 cobertura mínima de 81%, exige aprovação do Ruff e audita as dependências
 com pip-audit.
 
-O [benchmark sintético](docs/BENCHMARK.md) é separado da demonstração:
-reproduz os quatro vídeos sincronizados pelo relógio do vídeo e mede detecção
-e eventos lógicos, não desempenho ou segurança em campo.
+O [benchmark sintético](docs/BENCHMARK.md) é separado da demonstração.
+O gerador produz quatro vistas sincronizadas e um gabarito de pessoas e
+eventos de zona. O replay usa o relógio do vídeo, e a avaliação compara
+detecções e eventos lógicos com o gabarito, sem medir desempenho em campo.
+Os vídeos completos do benchmark e as métricas finais ainda não foram publicados.
 
 ## 📁 Configs disponíveis
 
@@ -222,6 +242,13 @@ e eventos lógicos, não desempenho ou segurança em campo.
 | `config/2cameras_real.json` | Webcams 0 e 1, uma zona crítica por câmera |
 | `config/example.json` | Webcams 0 a 3, uma zona de atenção por câmera; detector EPI desabilitado |
 | `config/poc-single-camera.json` | POC mínima, 1 câmera + 1 zona |
+
+## 📚 Guias
+
+- [Instalação e pré-requisitos](docs/INSTALL-DEMO.md) · [Roteiro de quatro câmeras](docs/ROTEIRO_DEMO_POC.md) · [POC com uma câmera](docs/POC-v0.1.md)
+- [Arquitetura e API](docs/ARCHITECTURE.md) · [Modelagem e calibração](docs/MUNCK-MODEL.md)
+- [Plano de validação](docs/VALIDATION.md) · [Benchmark sintético](docs/BENCHMARK.md) · [Roadmap](docs/ROADMAP.md)
+- [Referência do servidor legado](docs/CLOUD_DEMO.md) · [Relatório histórico da PoC](docs/MUNCK_Safety_PoC.pdf)
 
 ---
 
