@@ -11,14 +11,9 @@ Validam os requisitos de conformidade:
 """
 from __future__ import annotations
 
-import time
-
-import pytest
-
 from munck_safety.config import PPEZoneConfig
 from munck_safety.models import EventKind, PPEDetection, PPEItem, SafetyEvent, Severity
 from munck_safety.ppe.monitor import PPEMonitor
-
 
 REQUIRED = frozenset([PPEItem.HELMET, PPEItem.VEST])
 

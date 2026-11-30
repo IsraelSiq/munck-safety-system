@@ -14,6 +14,7 @@ deve ser usado como proteção de pessoas.
 | **Detecção de pessoas** | ✅ IMPLEMENTADO | YOLO11n + ByteTrack, confirmação temporal + histerese |
 | **Dois níveis de alerta** | ✅ IMPLEMENTADO | ATTENTION (N1) + CRITICAL (N2) |
 | **Dashboard** | ✅ IMPLEMENTADO | MJPEG, SSE, SQLite; escuta só em loopback |
+| **Controles da demo** | ✅ IMPLEMENTADO | Faixas N1/N2, reconhecimento visual e alternância local da operação com opt-in |
 | **Retenção de evidências** | ✅ IMPLEMENTADO | Eventos, snapshots e JSONL descartados após `retention_days` |
 | **Demo com 4 câmeras** | ✅ DISPONÍVEL | `config/blender_4cameras.json` com vídeos do Blender fora do Git |
 | **EPI (PPE)** | 🧪 EXPERIMENTAL | Código presente; desabilitado por padrão, sem modelo no repositório |
@@ -96,7 +97,7 @@ Use `munck-safety` ou `python -m munck_safety.app` no ambiente instalado.
 |---|---|
 | `--config ARQUIVO` | Carrega o JSON; padrão: `config/example.json`. |
 | `--source FONTE` | Troca a fonte da primeira câmera: índice, arquivo ou URL RTSP. |
-| `--operation-active` | Habilita as regras de zona na inicialização. Sem a opção, captura e saúde continuam, mas não há alertas de zona nem avaliação de EPI na zona. |
+| `--operation-active` | Inicia com as regras de zona ativas. Sem a opção, inicia com a operação inativa; captura e saúde continuam, mas não há alertas de zona nem avaliação de EPI na zona enquanto estiver inativa. |
 | `--evidence-dir PASTA` | Redireciona JSONL, snapshots e SQLite (`events.db`); remove espaços nas extremidades e rejeita valor vazio. |
 | `--show-preview` | Mostra detecções e zonas em uma janela OpenCV; requer o ambiente separado com GUI. |
 
@@ -111,6 +112,17 @@ Endpoints: `/`, `/api/events`, `/api/summary`, `/api/export.csv`,
 `/snapshots/<arquivo>`, `/camera/<id>/stream` (MJPEG) e `/events/stream` (SSE).
 `/snapshots/` serve apenas JPEGs da pasta `snapshots/` que estão registrados em
 um evento.
+
+O painel mostra o estado da operação, da conexão SSE e de cada câmera
+separadamente. A faixa âmbar é de atenção (N1); a vermelha é de intrusão (N2)
+e tem prioridade. **Reconhecer** oculta o nível exibido no navegador, sem
+encerrar o alerta nem desativar a operação.
+
+Quando `dashboard.allow_operation_toggle` é `true`, a página pode ativar
+ou desativar as regras via `POST /api/operation`; esse controle local está
+habilitado em `config/demo.json` e desligado por padrão. Não controla o Munck,
+a captura nem a inferência de pessoas. Para a demonstração de quatro
+câmeras, veja [como habilitar o controle numa cópia da configuração](docs/ROTEIRO_DEMO_POC.md).
 
 ## 🗂️ Evidências e retenção
 
@@ -180,14 +192,14 @@ PYTHONPATH=src .venv/bin/python -m pytest tests -q --cov=munck_safety --cov-fail
 O workflow **Python CI** (`.github/workflows/ci.yml`) roda em push e PR para `main`
 com Python 3.12: instala as dependências de `uv.lock`, gera e instala o wheel,
 valida `config/demo.json` e `scripts/setup_demo.sh`, roda o pytest com
-cobertura mínima de 81% e audita as dependências com pip-audit. O Ruff roda
-apenas como informativo.
+cobertura mínima de 81%, exige aprovação do Ruff e audita as dependências
+com pip-audit.
 
 ## 📁 Configs disponíveis
 
 | Arquivo | Descrição |
 |---------|-----------|
-| `config/demo.json` | Demo local travada: 1 clipe de amostra, CPU, snapshots desligados |
+| `config/demo.json` | Demo local travada: 1 clipe de amostra, CPU, snapshots desligados e controle local da operação habilitado |
 | `config/blender_4cameras.json` | 4 vídeos do Blender, N1+N2 por câmera |
 | `config/1camera_two_zones.json` | 1 câmera, 2 zonas (N1+N2) |
 | `config/1camera_real.json` | Webcam 0, uma zona crítica; confirmação em 2 quadros, confiança 0,25 |

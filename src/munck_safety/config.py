@@ -10,7 +10,7 @@ import ipaddress
 import json
 from collections import Counter
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -57,7 +57,6 @@ class DetectorConfig(BaseModel):
     confidence_threshold: float = 0.45
     iou_threshold: float = 0.5
     device: str = "cpu"
-    classes: list[int] = Field(default_factory=lambda: [0])
 
 
 class RulesConfig(BaseModel):
@@ -67,7 +66,7 @@ class RulesConfig(BaseModel):
 
 
 class AlarmConfig(BaseModel):
-    sound_file: Optional[str] = None
+    sound_file: str | None = None
     volume: float = 1.0
     artifacts_dir: str = "artifacts"
     save_snapshots: bool = True
@@ -106,6 +105,7 @@ class DashboardConfig(BaseModel):
     retention_days: int = Field(30, ge=1)     # retenção de eventos, snapshots e JSONL
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
+    allow_operation_toggle: bool = False      # opt-in explícito (ex.: perfil demo)
 
     @model_validator(mode="after")
     def _loopback_only(self) -> DashboardConfig:
@@ -162,7 +162,7 @@ class Config(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_zone_cameras(self) -> "Config":
+    def _validate_zone_cameras(self) -> Config:
         known = {c.camera_id for c in self.cameras}
         for z in self.zones:
             if z.camera_id not in known:
@@ -181,10 +181,10 @@ class Config(BaseModel):
         return self
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "Config":
+    def from_file(cls, path: str | Path) -> Config:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls.model_validate(data)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Config":
+    def from_dict(cls, data: dict) -> Config:
         return cls.model_validate(data)

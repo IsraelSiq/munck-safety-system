@@ -1,9 +1,9 @@
-﻿# -*- coding: utf-8 -*-
-import argparse
+﻿import argparse
 import json
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+
 
 def run_4cameras(video_files, config_path, operation_active=True):
     """Executa sistema com 4 cameras lendo arquivos MP4"""

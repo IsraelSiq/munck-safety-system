@@ -16,9 +16,10 @@ python scripts/generate_test_videos.py
 python -m munck_safety.web_server --simulate
 ```
 
-Abra [localhost:5000](http://localhost:5000) no próprio host. O servidor
-escuta em todas as interfaces e não tem autenticação; use apenas em ambiente
-isolado, sem publicar a porta. Para testar com webcam em vez de arquivos,
+Abra [localhost:5000](http://localhost:5000) no próprio host. A demo usa o
+servidor de desenvolvimento Werkzeug, escuta em todas as interfaces e não
+tem autenticação; use apenas em ambiente isolado, sem publicar a porta.
+Para testar com webcam em vez de arquivos,
 use `--cameras 0` (aceita uma lista de índices, como `--cameras 0 1`).
 Sem essas opções, o servidor não abre fontes.
 

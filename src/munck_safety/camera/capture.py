@@ -8,9 +8,10 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from os.path import isfile
-from typing import Callable, Optional
 from urllib.parse import urlsplit
 
 import cv2
@@ -38,7 +39,7 @@ class CameraCapture:
     def __init__(
         self,
         cfg: CameraConfig,
-        on_health_change: Optional[HealthCallback] = None,
+        on_health_change: HealthCallback | None = None,
         max_queue: int = 4,
         *,
         frame_ready: threading.Event | None = None,
@@ -61,10 +62,11 @@ class CameraCapture:
 
     def stop(self) -> None:
         self._stop_event.set()
-        self._thread.join(timeout=5.0)
+        if self._thread.ident is not None:
+            self._thread.join(timeout=5.0)
         log.info("camera_thread_stopped", camera_id=self.cfg.camera_id)
 
-    def get_frame(self, timeout: float = 1.0) -> Optional[Frame]:
+    def get_frame(self, timeout: float = 1.0) -> Frame | None:
         try:
             return self._queue.get(timeout=timeout)
         except queue.Empty:
@@ -126,10 +128,8 @@ class CameraCapture:
                     break
                 continue
             if self._queue.full():
-                try:
+                with suppress(queue.Empty):
                     self._queue.get_nowait()
-                except queue.Empty:
-                    pass
             self._queue.put_nowait(f)
             if self._frame_ready is not None:
                 self._frame_ready.set()
@@ -145,7 +145,7 @@ class CameraCapture:
             return False
         return bool(total and total > 0 and pos >= total)
 
-    def _open(self, source: int | str) -> Optional[cv2.VideoCapture]:
+    def _open(self, source: int | str) -> cv2.VideoCapture | None:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
             # Nunca registrar a fonte bruta: URLs RTSP podem conter credenciais.

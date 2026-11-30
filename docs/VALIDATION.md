@@ -16,8 +16,9 @@ A suíte roda sem câmera real ou inferência sobre vídeo. Ela cobre regras de
 zona (operação inativa não gera intrusão, mas não silencia a aplicação),
 ocupação, confirmação e histerese; saúde e heartbeat; EPI inconclusivo,
 janela e severidade; configuração e isolamento de evidências; SQLite,
-filtros/paginação e entrega de snapshots. Não mede acurácia nem latência
-em campo.
+filtros/paginação, entrega de snapshots e controles locais da operação,
+incluindo o encerramento de alertas ativos por nível. Não mede acurácia
+nem latência em campo.
 
 ## Nível 2 — Arquivos de vídeo controlados
 
@@ -35,6 +36,7 @@ não servem de dataset para o detector de pessoas.
 | Entra e sai de zona de atenção | `ATTENTION_START` e depois `ATTENTION_END`, sem snapshot. |
 | Duas pessoas na mesma zona | Dois inícios, se confirmados como tracks distintos. |
 | Pessoa na zona / operação inativa | Sem alerta de zona; atividade de saúde ainda pode ser registrada. |
+| Desativar durante alerta ativo (perfil com opt-in) | `OPERATION_END` e fim dos alertas ativos por nível; vídeo e detecção continuam. |
 | Fim normal de MP4 | `video_finished` no log de execução; não equivale a uma queda de stream nem encerra o app. |
 | EPI exigido ausente | Com modelo habilitado e resultado conclusivo durante operação ativa, `PPE_NON_COMPLIANT` após a janela configurada (padrão 5 s). Nenhum resultado associado não conta como violação. |
 | EPI volta a atender os requisitos | `PPE_COMPLIANT` se já havia violação ativa. |

@@ -32,6 +32,8 @@ chegar ao fim, o dashboard continua no ar; para repetir, pare com Ctrl+C e
 execute novamente. Não use a duração da sessão como medida de desempenho.
 
 O perfil escuta somente em loopback. Não exponha a porta por proxy ou túnel.
+O painel permite ativar e desativar as regras de zona sem parar a captura
+nem reiniciar o app, pois este perfil habilita `dashboard.allow_operation_toggle`.
 Os snapshots estão desabilitados e os eventos ficam em `artifacts/demo/`,
 fora do Git. Para limpar os dados da demo, pare a aplicação e remova apenas
 esse diretório.
@@ -84,5 +86,5 @@ instalado, verifica a configuração local e audita com pip-audit as versões
 instaladas do lock, incluindo pip, setuptools, wheel e build. Somente para
 consultar os avisos do PyPI, a auditoria
 usa a versão pública de PyTorch/torchvision (sem o sufixo `+cpu`); a instalação
-continua usando os wheels CPU do lock. O Ruff é informativo enquanto o projeto
-resolve as violações existentes.
+continua usando os wheels CPU do lock. A cobertura mínima do pytest é 81%
+e o Ruff é obrigatório.

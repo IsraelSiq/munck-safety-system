@@ -1,6 +1,12 @@
-﻿import json, os, threading, time, cv2
+﻿import json
+import os
+import threading
+import time
+from contextlib import suppress
 from datetime import datetime
-from flask import Flask, send_file, Response, jsonify
+
+import cv2
+from flask import Flask, Response, jsonify, send_file
 from flask_socketio import SocketIO, emit
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -42,10 +48,8 @@ def load_events():
         for line in f:
             line = line.strip()
             if line:
-                try:
+                with suppress(BaseException):
                     state.events.append(normalize_event(json.loads(line)))
-                except:
-                    pass
     intrusions = [e for e in state.events if e['event_type'] == 'INTRUSION_START']
     print(f"📊 {len(state.events)} eventos | 🚨 {len(intrusions)} intrusoes")
 
@@ -67,11 +71,13 @@ def watch_events():
                                     state.events.append(event)
                                     socketio.emit('new_event', event)
                                     if event['event_type'] == 'INTRUSION_START':
-                                        print(f"🚨 INTRUSAO: {event['camera_id']} | {event['zone']}")
-                                except:
+                                        print(
+                                            f"🚨 INTRUSAO: {event['camera_id']} | {event['zone']}"
+                                        )
+                                except BaseException:
                                     pass
                     last_size = size
-        except:
+        except BaseException:
             pass
         time.sleep(0.5)
 
@@ -86,7 +92,7 @@ def camera_stream(camera_id):
                     yield (b'--frame\r\n'
                            b'Content-Type: image/jpeg\r\n\r\n' +
                            buffer.tobytes() + b'\r\n')
-            except:
+            except BaseException:
                 pass
         time.sleep(0.1)
 
@@ -181,4 +187,7 @@ if __name__ == '__main__':
         threading.Thread(target=video_player, args=(sources,), daemon=True).start()
     
     print("🚀 http://localhost:5000")
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+    socketio.run(
+        app, host='0.0.0.0', port=5000, debug=False, use_reloader=False,
+        allow_unsafe_werkzeug=True,
+    )

@@ -9,8 +9,6 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
-
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -107,7 +105,7 @@ class Zone:
     camera_id: str
     points: tuple[tuple[float, float], ...]
     label: str = "zona"
-    level: "ZoneLevel" = ZoneLevel.CRITICAL  # padrão conservador
+    level: ZoneLevel = ZoneLevel.CRITICAL  # padrão conservador
 
     def __post_init__(self) -> None:
         if len(self.points) < 3:
@@ -122,12 +120,12 @@ class Zone:
 class SafetyEvent:
     kind: EventKind
     severity: Severity
-    camera_id: Optional[str]
-    track_id: Optional[int]
-    zone_id: Optional[str]
+    camera_id: str | None
+    track_id: int | None
+    zone_id: str | None
     message: str
     timestamp: float = field(default_factory=time.time)
-    frame: Optional[object] = field(default=None, repr=False)
+    frame: object | None = field(default=None, repr=False)
 
 
 # ---------------------------------------------------------------------------
@@ -180,19 +178,3 @@ class PPEDetection:
 
     def missing(self, required: frozenset[PPEItem]) -> frozenset[PPEItem]:
         return required - self.detected
-
-
-@dataclass(slots=True)
-class PPEViolation:
-    """
-    Violação de EPI confirmada após janela temporal.
-
-    Não dispara sirene — gera evidência e registro auditável.
-    """
-    track_id: int
-    camera_id: str
-    zone_id: str
-    missing_items: frozenset[PPEItem]
-    first_seen_ts: float
-    confirmed_ts: float
-    frame: Optional[object] = field(default=None, repr=False)

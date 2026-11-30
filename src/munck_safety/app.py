@@ -13,12 +13,11 @@ from __future__ import annotations
 import argparse
 import signal
 import sqlite3
-import sys
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 from munck_safety.alarm import AlarmManager, prepare_evidence_dir
 from munck_safety.camera import CameraCapture
@@ -104,12 +103,6 @@ def main(argv=None) -> int:
     _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
     dashboard: DashboardServer | None = None
-    if cfg.dashboard.enabled:
-        dashboard = DashboardServer(
-            store, cfg.dashboard, cfg.alarm.artifacts_dir,
-            camera_healths=camera_healths, health_cfg=cfg.health,
-        )
-        dashboard.start()
 
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
         event_id = alarm.handle(event)
@@ -126,82 +119,104 @@ def main(argv=None) -> int:
                     "message": event.message,
                 })
 
-    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
-
     # --- Motor de regras de intrusão ---
     engine = RulesEngine(cfg.rules, cfg.zones, on_event=_alarm_handle_with_sse)
-    engine.operation_active = args.operation_active
+    op_lock = Lock()
+    shutting_down = False
 
-    # --- Detector de pessoas ---
-    detector = PersonDetector(
-        model_path=cfg.detector.model_path,
-        confidence=cfg.detector.confidence_threshold,
-        iou=cfg.detector.iou_threshold,
-        device=cfg.detector.device,
-    )
-    if not detector.available:
-        _alarm_handle_with_sse(SafetyEvent(
-            kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
-            camera_id=None, track_id=None, zone_id=None,
-            message="Modelo de pessoas nao carregado na inicializacao.",
-        ))
+    def _get_operation_active() -> bool:
+        return engine.operation_active
 
-    # --- Detector de EPI ---
-    ppe_detector = PPEDetector(
-        model_path=cfg.ppe_detector.model_path,
-        confidence=cfg.ppe_detector.confidence_threshold,
-        device=cfg.ppe_detector.device,
-    ) if cfg.ppe_detector.enabled else None
-
-    # --- Monitor de EPI ---
-    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
-
-    # --- Câmeras ---
-    frame_ready = Event()
-
-    def on_health(h: CameraHealth) -> None:
-        camera_healths[h.camera_id] = h
-        if not h.online:
-            _alarm_handle_with_sse(SafetyEvent(
-                kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
-                camera_id=h.camera_id, track_id=None, zone_id=None,
-                message=f"Stream da camera {h.camera_id} perdido.",
-            ))
+    def _set_operation_active(active: bool) -> bool:
+        with op_lock:
+            if shutting_down:
+                raise RuntimeError("Server shutting down")
+            engine.operation_active = active
+            return engine.operation_active
 
     captures: list[CameraCapture] = []
-    for cam_cfg in cfg.cameras:
-        cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
-        captures.append(cap)
-
-    for cap in captures:
-        cap.start()
-
-    _alarm_handle_with_sse(SafetyEvent(
-        kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
-        camera_id=None, track_id=None, zone_id=None,
-        message="Sistema inicializado e monitorando.",
-    ))
-
-    _running = True
-
-    def _shutdown(sig: int, frame: object) -> None:
-        nonlocal _running
-        log.info("shutdown_requested", signal=sig)
-        _running = False
-
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
-    last_health_tick = time.monotonic()
-    last_purge_ts = time.monotonic()
-    PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
-
-    # Mapa de zonas por câmera para o EPI monitor
-    cam_to_zones: dict[str, list[str]] = {}
-    for z in cfg.zones:
-        cam_to_zones.setdefault(z.camera_id, []).append(z.zone_id)
-
     try:
+        health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
+        engine.operation_active = args.operation_active
+
+        if cfg.dashboard.enabled:
+            dashboard = DashboardServer(
+                store, cfg.dashboard, cfg.alarm.artifacts_dir,
+                camera_healths=camera_healths, health_cfg=cfg.health,
+                get_operation_active=_get_operation_active,
+                set_operation_active=(
+                    _set_operation_active if cfg.dashboard.allow_operation_toggle else None
+                ),
+                get_active_alerts=engine.active_alerts,
+            )
+            dashboard.start()
+
+        # --- Detector de pessoas ---
+        detector = PersonDetector(
+            model_path=cfg.detector.model_path,
+            confidence=cfg.detector.confidence_threshold,
+            iou=cfg.detector.iou_threshold,
+            device=cfg.detector.device,
+        )
+        if not detector.available:
+            _alarm_handle_with_sse(SafetyEvent(
+                kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
+                camera_id=None, track_id=None, zone_id=None,
+                message="Modelo de pessoas nao carregado na inicializacao.",
+            ))
+
+        # --- Detector de EPI ---
+        ppe_detector = PPEDetector(
+            model_path=cfg.ppe_detector.model_path,
+            confidence=cfg.ppe_detector.confidence_threshold,
+            device=cfg.ppe_detector.device,
+        ) if cfg.ppe_detector.enabled else None
+
+        # --- Monitor de EPI ---
+        ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
+
+        # --- Câmeras ---
+        frame_ready = Event()
+
+        def on_health(h: CameraHealth) -> None:
+            camera_healths[h.camera_id] = h
+            if not h.online:
+                _alarm_handle_with_sse(SafetyEvent(
+                    kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
+                    camera_id=h.camera_id, track_id=None, zone_id=None,
+                    message=f"Stream da camera {h.camera_id} perdido.",
+                ))
+
+        for cam_cfg in cfg.cameras:
+            cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
+            captures.append(cap)
+            cap.start()
+
+        _alarm_handle_with_sse(SafetyEvent(
+            kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
+            camera_id=None, track_id=None, zone_id=None,
+            message="Sistema inicializado e monitorando.",
+        ))
+
+        _running = True
+
+        def _shutdown(sig: int, frame: object) -> None:
+            nonlocal _running
+            log.info("shutdown_requested", signal=sig)
+            _running = False
+
+        signal.signal(signal.SIGINT, _shutdown)
+        signal.signal(signal.SIGTERM, _shutdown)
+
+        last_health_tick = time.monotonic()
+        last_purge_ts = time.monotonic()
+        PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
+
+        # Mapa de zonas por câmera para o EPI monitor
+        cam_to_zones: dict[str, list[str]] = {}
+        for z in cfg.zones:
+            cam_to_zones.setdefault(z.camera_id, []).append(z.zone_id)
+
         while _running:
             frame_ready.clear()
             processed_frame = False
@@ -232,7 +247,9 @@ def main(argv=None) -> int:
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
                 if dashboard:
-                    _push_frame_to_dashboard(dashboard, frame.image, frame.camera_id, detections, cfg)
+                    _push_frame_to_dashboard(
+                        dashboard, frame.image, frame.camera_id, detections, cfg
+                    )
 
                 # --- Detecção e monitoramento de EPI ---
                 if ppe_detector is not None and detections:
@@ -272,10 +289,17 @@ def main(argv=None) -> int:
             if not processed_frame:
                 frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
 
+    except KeyboardInterrupt:
+        log.info("shutdown_requested", signal="KeyboardInterrupt")
     finally:
         log.info("shutting_down")
+        with op_lock:
+            shutting_down = True
+        if dashboard and hasattr(dashboard, "begin_shutdown"):
+            dashboard.begin_shutdown()
         for cap in captures:
             cap.stop()
+        engine.operation_active = False
         if dashboard:
             dashboard.stop()
         store.close()
@@ -299,7 +323,9 @@ def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) 
     alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
-def _push_frame_to_dashboard(dashboard, image, camera_id: str, detections: list, cfg: Config) -> None:
+def _push_frame_to_dashboard(
+    dashboard, image, camera_id: str, detections: list, cfg: Config
+) -> None:
     """Codifica frame com anotações como JPEG e envia ao dashboard para MJPEG."""
     try:
         import cv2
@@ -330,6 +356,7 @@ def _render_preview(frame, detections: list, cfg: Config) -> None:
     try:
         import cv2  # type: ignore[import-untyped]
         import numpy as np
+
         from munck_safety.camera.capture import Frame as CamFrame
 
         if not isinstance(frame, CamFrame):

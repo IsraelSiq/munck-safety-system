@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from munck_safety.config import AlarmConfig, HealthConfig
 from munck_safety.models import CameraHealth, EventKind, HealthStatus, SafetyEvent
 from munck_safety.utils.health import HealthMonitor

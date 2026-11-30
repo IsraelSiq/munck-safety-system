@@ -7,6 +7,8 @@ flowchart TD
     Source["Webcam / arquivo / RTSP"] --> Capture["CameraCapture: thread e fila por câmera"]
     Capture --> Person["PersonDetector: YOLO + ByteTrack"]
     Person --> Rules["RulesEngine: zonas por câmera, com operação ativa"]
+    HTTP -->|alternância local com opt-in| Rules
+    Rules -->|estado e alertas ativos| HTTP
     Person --> JPEG["Anotações e JPEG"]
     JPEG --> HTTP["DashboardServer opcional: HTTP / MJPEG / SSE"]
     Person --> PPE["PPEDetector opcional"]
@@ -50,11 +52,13 @@ da câmera independentemente e retorna a ocupação imediata
 `{zone_id: {track_id, ...}}`, antes da confirmação do alerta. A configuração
 rejeita IDs de câmera e IDs de zona duplicados.
 
-- Fora da operação, a ocupação é vazia. No app, apenas `--operation-active`
-  sinaliza a operação na inicialização; não há acionamento pelo dashboard
-  ou sensor. O setter do motor emite `OPERATION_START` / `OPERATION_END`;
-  ao desativar, limpa alertas ativos emitindo `INTRUSION_END`, inclusive
-  para zonas de atenção nesse caminho. Encerrar o app não chama o setter.
+- Fora da operação, a ocupação é vazia. `--operation-active` define o
+  estado inicial. Com opt-in, o dashboard permite alternar o estado em
+  execução; não há acionamento por sensor. O setter do motor emite
+  `OPERATION_START` / `OPERATION_END`; ao desativar, encerra os alertas
+  ativos com `ATTENTION_END` ou `INTRUSION_END`, conforme o nível. O
+  encerramento do app também desativa a operação antes de fechar o
+  dashboard e o SQLite.
 - Cada track precisa de `confirmation_frames` quadros consecutivos dentro
   e `hysteresis_frames` quadros processados sem ele na zona para encerrar.
   Perder o track em uma inferência válida conta como ausência; não receber
@@ -115,24 +119,30 @@ e threads de áudio por alerta sonoro.
 
 `app.main` serve HTML/JS embutidos em `dashboard/server.py`, sem Flask e
 sem depender de `dashboard/index.html`. A página mostra MJPEG anotado
-(caixas, IDs e polígonos), log de até 200 eventos e um banner por 10 s após
-intrusão crítica ao vivo, ou até o operador clicar em **Reconhecer**. O
-painel consulta `/api/summary` a cada 5 s e distingue câmeras online,
-câmeras aguardando imagem e câmeras offline com ou sem última imagem. O
-contador exige câmera online e frame recente segundo `camera_timeout_s`.
-O tempo exibido conta desde a abertura da página. O MJPEG envia o último
-JPEG disponível ao abrir e somente versões novas depois; a página pode
-continuar mostrando a última imagem de uma câmera offline.
+(caixas, IDs e polígonos) e log de até 200 eventos. Faixa e bordas indicam
+alertas ativos: N1 em âmbar e N2 em vermelho, com prioridade para N2.
+**Reconhecer** esconde o nível exibido no navegador sem mudar o motor,
+o histórico ou o áudio; um novo alerta do mesmo nível faz o destaque voltar.
+O replay preenche apenas o log. O painel consulta `/api/summary` a cada
+5 s para sincronizar alertas, operação e câmeras, independentemente do SSE.
 
-| GET | Retorno |
+Conexão SSE, operação e estado de vídeo são indicadores distintos. Um
+cartão pode mostrar vídeo saudável, aguardar a primeira imagem ou indicar
+fonte indisponível, escurecendo o último frame se houver. O contador exige
+câmera online e frame recente segundo `camera_timeout_s`. O tempo exibido
+conta desde a abertura da página. O MJPEG envia o último JPEG disponível
+ao abrir e somente versões novas depois.
+
+| Endpoint | Retorno |
 |---|---|
-| `/` | Dashboard embutido. |
-| `/api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, IDs em `cameras`, estado por ID em `camera_status` (`online` e `has_frame`) e total `cameras_online`. |
-| `/api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
-| `/api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
-| `/snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. |
-| `/camera/<camera_id>/stream` | Stream MJPEG. |
-| `/events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
+| `GET /` | Dashboard embutido. |
+| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable` e `active_alerts`. |
+| `GET /api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
+| `GET /api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
+| `GET /snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. |
+| `GET /camera/<camera_id>/stream` | Stream MJPEG. |
+| `GET /events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
+| `POST /api/operation` | Altera o estado com JSON `{"active": true}` ou `{"active": false}` e retorna `operation_active`. Requer opt-in, origem local correspondente ao dashboard e token da interface; fica indisponível no encerramento. |
 
 Não há autenticação nem TLS; quando ativo, o servidor integrado exige
 `localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
@@ -146,13 +156,13 @@ e Socket.IO.
 |---|---|
 | `cameras` | Lista com `camera_id` e `source` como string (índice, caminho ou URL); `width` 1280, `height` 720 e `fps` 15 solicitados ao OpenCV, sem garantia da fonte; `max_failures` 10 e `reconnect_delay_s` 5. |
 | `zones` | Lista com `zone_id`, `camera_id` cadastrado, `points` (mín. 3 pares `x`, `y` em [0,1]), `label` (padrão `zona`) e `level` (`critical` por padrão ou `attention`). |
-| `detector` | `model_path` (`yolo11n.pt`), `confidence_threshold` (0,45), `iou_threshold` (0,5), `device` (`cpu`). O campo `classes` não é repassado pelo app: o detector usa a classe pessoa (0). |
+| `detector` | `model_path` (`yolo11n.pt`), `confidence_threshold` (0,45), `iou_threshold` (0,5), `device` (`cpu`). Não há opção `classes`: o detector usa a classe pessoa (0). |
 | `rules` | `confirmation_frames` (3), `cooldown_s` (10) e `hysteresis_frames` (5). |
 | `alarm` | `sound_file` (opcional) e `volume` (1) para o som crítico via pygame; `artifacts_dir` (`artifacts`), `save_snapshots` (true) e limiar `disk_min_free_mb` (500). |
 | `health` | `heartbeat_interval_s` (10; também é a cadência das verificações) e `camera_timeout_s` (5). |
 | `ppe_detector` | `enabled` (false), `model_path` (`yolo11n-ppe.pt`), `confidence_threshold` (0,4), `device` (`cpu`). |
 | `ppe_zones` | Vazia por padrão; entradas com `zone_id` cadastrado em `zones`, lista `required_ppe`, `confirmation_window_s` (5) e `cooldown_s` (30). |
-| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50). |
+| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true em `config/demo.json`). |
 | `log_level` | Nível do log estruturado; padrão `INFO`. |
 
 `--evidence-dir` sobrescreve `alarm.artifacts_dir` e `dashboard.db_path`.

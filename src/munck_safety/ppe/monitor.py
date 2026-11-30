@@ -15,14 +15,17 @@ Decisões de design:
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from munck_safety.config import PPEZoneConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import (
-    EventKind, PPEDetection, PPEItem, PPEViolation,
-    SafetyEvent, Severity,
+    EventKind,
+    PPEDetection,
+    PPEItem,
+    SafetyEvent,
+    Severity,
 )
 
 log = get_logger(__name__)
@@ -36,13 +39,12 @@ class _PPETrackState:
     track_id: int
     zone_id: str
     # Quando a ausência de EPI foi vista pela primeira vez (monotonic)
-    first_missing_ts: Optional[float] = None
-    # EPIs ausentes confirmados no último ciclo
-    current_missing: frozenset[PPEItem] = field(default_factory=frozenset)
+    first_missing_ts: float | None = None
     # Violação ativa (evento já emitido)
     violation_active: bool = False
     # Timestamp do último evento emitido
-    last_event_ts: float = -999999.0  # valor antigo o suficiente para nunca bloquear o primeiro evento
+    # Valor antigo o suficiente para nunca bloquear o primeiro evento
+    last_event_ts: float = -999999.0
 
 
 class PPEMonitor:
@@ -60,7 +62,7 @@ class PPEMonitor:
     def __init__(
         self,
         ppe_zones: list[PPEZoneConfig],
-        on_event: Optional[EventCallback] = None,
+        on_event: EventCallback | None = None,
     ) -> None:
         self._on_event = on_event
         # zone_id → {required: frozenset, cooldown_s, window_s}
@@ -77,9 +79,9 @@ class PPEMonitor:
         ppe_detections: list[PPEDetection],
         zone_id: str,
         camera_id: str,
-        frame: Optional[object] = None,
-        now: Optional[float] = None,
-        track_ids: Optional[set[int]] = None,
+        frame: object | None = None,
+        now: float | None = None,
+        track_ids: set[int] | None = None,
     ) -> None:
         """
         Avalia conformidade de EPI para as pessoas numa zona.
@@ -130,7 +132,6 @@ class PPEMonitor:
             if not missing:
                 # Em conformidade — encerra violação ativa se havia
                 state.first_missing_ts = None
-                state.current_missing = frozenset()
                 if state.violation_active:
                     state.violation_active = False
                     self._emit(SafetyEvent(
@@ -146,7 +147,6 @@ class PPEMonitor:
                         frame=frame,
                     ))
             else:
-                state.current_missing = missing
                 if state.first_missing_ts is None:
                     state.first_missing_ts = ts
                     log.debug("ppe_missing_started",
@@ -155,30 +155,29 @@ class PPEMonitor:
                     continue
 
                 elapsed = ts - state.first_missing_ts
-                if elapsed >= cfg.confirmation_window_s:
-                    if not state.violation_active:
-                        # Cooldown
-                        if ts - state.last_event_ts < cfg.cooldown_s:
-                            continue
-                        state.violation_active = True
-                        state.last_event_ts = ts
-                        missing_names = ", ".join(sorted(m.value for m in missing))
-                        self._emit(SafetyEvent(
-                            kind=EventKind.PPE_NON_COMPLIANT,
-                            severity=Severity.WARNING,
-                            camera_id=camera_id,
-                            track_id=det.track_id,
-                            zone_id=zone_id,
-                            message=(
-                                f"EPI ausente: pessoa #{det.track_id} sem "
-                                f"{missing_names} na zona '{zone_id}' "
-                                f"ha {elapsed:.1f}s."
-                            ),
-                            frame=frame,
-                        ))
+                if elapsed >= cfg.confirmation_window_s and not state.violation_active:
+                    # Cooldown
+                    if ts - state.last_event_ts < cfg.cooldown_s:
+                        continue
+                    state.violation_active = True
+                    state.last_event_ts = ts
+                    missing_names = ", ".join(sorted(m.value for m in missing))
+                    self._emit(SafetyEvent(
+                        kind=EventKind.PPE_NON_COMPLIANT,
+                        severity=Severity.WARNING,
+                        camera_id=camera_id,
+                        track_id=det.track_id,
+                        zone_id=zone_id,
+                        message=(
+                            f"EPI ausente: pessoa #{det.track_id} sem "
+                            f"{missing_names} na zona '{zone_id}' "
+                            f"ha {elapsed:.1f}s."
+                        ),
+                        frame=frame,
+                    ))
 
     def clear_track(self, track_id: int, zone_id: str, camera_id: str = "",
-                    frame: Optional[object] = None) -> None:
+                    frame: object | None = None) -> None:
         """Chamado quando um track sai da zona ou câmera."""
         key = (track_id, zone_id)
         if key in self._states:
@@ -190,7 +189,7 @@ class PPEMonitor:
         state: _PPETrackState,
         zone_id: str,
         camera_id: str,
-        frame: Optional[object],
+        frame: object | None,
     ) -> None:
         if state.violation_active:
             state.violation_active = False

@@ -7,9 +7,10 @@
 - [x] Suporte a múltiplas fontes com captura independente por câmera; script para testar quatro arquivos sem looping no pipeline principal.
 - [x] Evidências em JSONL, snapshots e SQLite com retenção; CLI para isolar a pasta de evidências.
 - [x] Dashboard integrado em loopback com MJPEG, SSE e exportação CSV, e demo web local separada com player em loop.
+- [x] Estado da operação, da conexão e do vídeo visíveis separadamente, alertas ativos N1/N2 e controle local da operação com opt-in.
 - [x] Demo reproduzível com dependências travadas e opção de quatro vídeos do Blender distribuídos fora do Git.
 - [x] Monitor de EPI por zona implementado, desabilitado por padrão e dependente de pesos compatíveis.
-- [x] Suíte automatizada para regras, saúde, EPI, configuração, persistência, CLI e dashboard; CI com cobertura mínima de 81% e auditoria de dependências.
+- [x] Suíte automatizada para regras, saúde, EPI, configuração, persistência, CLI e dashboard; CI com cobertura mínima de 81%, Ruff obrigatório e auditoria de dependências.
 
 ## A validar
 

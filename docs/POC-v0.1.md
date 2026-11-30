@@ -117,7 +117,8 @@ Resultado esperado: nenhum `INTRUSION_START` para essa passagem.
 
 ### Negativo: pessoa na zona, operação inativa
 
-Execute sem `--operation-active` com uma pessoa visível na zona:
+Execute sem `--operation-active` com uma pessoa visível na zona. Neste
+perfil, o controle de operação pelo dashboard está desabilitado:
 
 ```bash
 python -m munck_safety.app \
