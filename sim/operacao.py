@@ -729,7 +729,7 @@ def build_full_simulation(*, usar_humanos=None):
 
     copy_loc.influence = 1.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 56))
-    kf(crate, "location", pos_left, f(t, 57))
+    kf(crate, "location", pos_left, f(t, 56))
     copy_loc.influence = 0.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 57))
 
@@ -757,7 +757,7 @@ def build_full_simulation(*, usar_humanos=None):
 
     copy_loc.influence = 1.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 121))
-    kf(crate, "location", pos_right, f(t, 122))
+    kf(crate, "location", pos_right, f(t, 121))
     copy_loc.influence = 0.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 122))
 
