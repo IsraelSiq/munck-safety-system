@@ -1,0 +1,82 @@
+# Benchmark sintético de intrusão
+
+O cenário v1 é a operação simulada do Israel: 180 s, 24 FPS, quatro câmeras
+sincronizadas e duas pessoas riggeadas. A zona de atenção tem raio de 16 m a
+partir do centro do caminhão. A zona de perigo fica a 5 m do perímetro
+retangular **do chassi**, não dos estabilizadores. O benchmark informa perdas
+de detecção e tempo até o **evento lógico**, não latência do áudio, da Jetson
+ou do sistema em campo.
+
+## Render fora do CI
+
+Requisitos: Blender 4.2 LTS e FFmpeg com libx264. Executar na raiz do repo, com
+um diretório de saída novo. O renderer usa Cycles CPU, 8 amostras com denoise,
+640×480, 24 FPS e H.264 CRF 20. Não publique os PNG intermediários.
+
+```bash
+# 10 s; inclui entradas na zona de perigo.
+blender -b --python-exit-code 1 --python sim/gerar.py -- \
+  --output artifacts/bench-smoke --first 230 --frames 240
+
+# 3 min; pode levar muitas horas em CPU.
+blender -b --python-exit-code 1 --python sim/gerar.py -- \
+  --output artifacts/bench-full
+```
+
+A saída contém quatro MP4, `config.json` com as zonas projetadas,
+`cameras.json` (K em pixels e poses mundo↔câmera), `gt_frames.jsonl`,
+`gt_events.json` e `manifest.json` com hashes SHA-256. O índice começa em zero
+no primeiro quadro do clipe, independentemente do frame original do Blender.
+Caixas visíveis vêm do passe de índices de objetos; caixas amodais e áreas
+sem oclusão vêm da malha avaliada pela câmera. A visibilidade é a fração
+visível da silhueta **dentro da imagem**. O ponto do pé é o ponto médio dos
+pés animados projetado no chão; distâncias de fronteira são positivas
+dentro da zona. Episódios já abertos no primeiro quadro ou ainda abertos no
+último são marcados como censurados; nesse último caso, não se inventa saída.
+As fontes dos atores e a licença estão em [sim/actors](../sim/actors/README.md).
+
+## Replay e resultados
+
+Instale com `uv sync --locked --python 3.12`. Obtenha `yolo11n.pt` a partir da
+URL em [scripts/demo-assets.txt](../scripts/demo-assets.txt) e confira o
+SHA-256 antes de executar. Use um diretório de replay por rodada.
+
+```bash
+dataset=artifacts/bench-smoke
+weights=videos/yolo11n.pt
+.venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
+  --weights "$weights" --verify-only
+.venv/bin/python -m munck_safety.bench --config "$dataset/config.json" \
+  --weights "$weights" --output artifacts/replay-smoke
+.venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
+  --weights "$weights" --replay artifacts/replay-smoke --output artifacts/report-smoke
+```
+
+O replay usa vídeo CFR, CPU, YOLO11n/ByteTrack, `imgsz=640`, confiança 0,45
+e IoU de NMS 0,50. Leia `relatorio.md`, `relatorio.json` e `graficos.svg`.
+A associação exige IoU ≥0,50, com desempate por proximidade dos pés.
+Para M1–M2, contam entradas observadas com permanência de pelo menos 1 s e
+excursão além da faixa de ±0,25 m. O tempo começa na entrada geométrica;
+alarmes sem correspondência não zeram a perda. As quatro câmeras se combinam
+por pessoa e zona, de modo que um cruzamento só conta uma vez. Para a visão
+por câmera, entram na base os episódios visíveis naquela câmera. A taxa por
+hora do smoke é apenas diagnóstico: 10 s não sustentam uma conclusão de campo.
+No recall por quadro, `combinado` conta cada pessoa uma vez se detectada em
+qualquer câmera elegível; `todos` agrega as observações câmera a câmera.
+
+## CI e publicação
+
+Empacote cada diretório de saída em um `.tar.gz` com os arquivos na raiz
+(`tar -C "$dataset" -czf artifacts/bench-smoke.tar.gz .`). Publique as
+duas versões como assets de uma Release do GitHub e registre o SHA-256 de
+cada **arquivo compactado** em `BENCH_SMOKE_SHA256` e `BENCH_FULL_SHA256`, nas
+variáveis do repositório. Se o tag/nome do asset não corresponder a
+`dataset-v1/bench-smoke.tar.gz` ou `dataset-v1/bench-full.tar.gz`, configure
+também `BENCH_SMOKE_URL` e `BENCH_FULL_URL`. O runner precisa conseguir
+baixar esses assets sem credenciais adicionais.
+
+O smoke roda de forma informativa nos PRs; o completo roda à noite ou
+manualmente. Sem o SHA de um asset, o workflow informa que não executou o
+benchmark. O CI confere o arquivo compactado, o peso e o manifesto antes do
+replay, depois publica o relatório como artefato. Não há gate de qualidade até
+a revisão de uma linha de base pelo Israel.
