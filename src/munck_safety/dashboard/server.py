@@ -232,6 +232,7 @@ let operationToggleable = false;
 let opBusy = false;
 let acknowledgedCritical = false;
 let acknowledgedAttention = false;
+let displayedBannerKind = null;
 const activeIntrusions = new Map();
 const activeAttentions = new Map();
 const cameraOnline = new Map();
@@ -437,11 +438,13 @@ function renderAlerts() {
     const extra = liveIntrusions.length > 1 ? ' (+' + (liveIntrusions.length - 1) + ')' : '';
     msgEl.textContent = '🚨 INTRUSÃO: ' + latest.target + extra;
     banner.className = 'alarm-banner show critical';
+    displayedBannerKind = 'critical';
   } else if (hasLiveAttention) {
     const latest = liveAttentions[liveAttentions.length - 1];
     const extra = liveAttentions.length > 1 ? ' (+' + (liveAttentions.length - 1) + ')' : '';
     msgEl.textContent = '⚠️ ATENÇÃO: ' + latest.target + extra;
     banner.className = 'alarm-banner show attention';
+    displayedBannerKind = 'attention';
   } else if (hasStaleCritical || hasStaleAttention) {
     const items = hasStaleCritical ? staleIntrusions : staleAttentions;
     const label = hasStaleCritical ? 'INTRUSÃO' : 'ATENÇÃO';
@@ -451,15 +454,17 @@ function renderAlerts() {
       'Último estado conhecido (' + label + ' — câmera indisponível, sem vídeo ao vivo): ' +
       latest.target + extra;
     banner.className = 'alarm-banner show stale';
+    displayedBannerKind = hasStaleCritical ? 'critical' : 'attention';
   } else {
     banner.className = 'alarm-banner';
+    displayedBannerKind = null;
   }
 }
 
 function acknowledgeAlerts() {
-  if (activeIntrusions.size > 0 && !acknowledgedCritical) {
+  if (displayedBannerKind === 'critical') {
     acknowledgedCritical = true;
-  } else if (activeAttentions.size > 0 && !acknowledgedAttention) {
+  } else if (displayedBannerKind === 'attention') {
     acknowledgedAttention = true;
   }
   renderAlerts();

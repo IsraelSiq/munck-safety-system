@@ -719,6 +719,15 @@ w.handleEvent({
 });
 results.intrusionAfterEofOffline = snapshot();
 
+// Regression: acknowledging a live attention must NOT silently ack a hidden stale intrusion
+w.updateCamera('cam_1', {online: true, has_frame: true});
+w.handleEvent({
+  id: 928, kind: 'ATTENTION_START', camera_id: 'cam_1', zone_id: 'zona_atencao',
+  track_id: 8, message: 'Atencao: pessoa #8',
+});
+w.acknowledgeAlerts();
+results.afterAckLiveAttentionWithStaleIntrusion = snapshot();
+
 // Blocker 2: SSE reconnect after restart refreshes MJPEG img.src even without .offline
 w.updateCamera('cam_0', {online: true, has_frame: true});
 const imgBeforeRestart = d.getElementById('cam-cam_0').querySelector('img').getAttribute('src');
@@ -830,6 +839,10 @@ def test_dashboard_dom_state_transitions():
     assert "Último estado conhecido" in r["intrusionAfterEofOffline"]["bannerMsg"]
     assert "alarm" not in r["intrusionAfterEofOffline"]["cardClass"]
     assert "offline" in r["intrusionAfterEofOffline"]["cardClass"]
+
+    # Acking live attention reveals the still-unacked stale intrusion instead of hiding both
+    assert "stale" in r["afterAckLiveAttentionWithStaleIntrusion"]["bannerClass"]
+    assert "INTRUSÃO" in r["afterAckLiveAttentionWithStaleIntrusion"]["bannerMsg"]
 
     # Blocker 2: MJPEG img.src reloaded on SSE reconnect after disconnect
     assert r["imgAfterSseReconnect"] != r["imgBeforeRestart"]
