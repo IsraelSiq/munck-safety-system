@@ -1,9 +1,13 @@
 # Instalação local — demonstração Munck
 
-Esta POC usa **uma câmera simulada por arquivo**, detecção de pessoas em CPU e
-um dashboard local. As zonas são ilustrativas, sem calibração de campo. Não
-use para segurança operacional. EPI, alarmes sonoros e câmeras reais não fazem
-parte deste perfil.
+Esta POC local de demonstração usa **uma câmera simulada por arquivo**,
+detecção de pessoas em CPU e o dashboard integrado em `127.0.0.1:8080`.
+As zonas são ilustrativas, sem calibração de campo. Não use para segurança
+operacional. EPI, alarmes sonoros e câmeras reais não fazem parte deste perfil.
+
+> **Rascunho — comandos e status aguardam aceite do QA.**
+
+**Não inicie o legado `web_server.py`: ele escuta em `0.0.0.0:5000`.**
 
 ## Instalar e executar
 
@@ -26,12 +30,14 @@ verificação, remova-o e repita a instalação. Para um teste sem cache de paco
 use `UV_NO_CACHE=1 bash scripts/setup_demo.sh` em um clone novo.
 
 Abra <http://127.0.0.1:8080/>. A aplicação também oferece o resumo em
-`/api/summary` e o MJPEG em `/camera/cam_demo/stream`. O clipe é finito: a
-captura lê o arquivo sem respeitar seu ritmo de exibição e não o repete. Ao
-chegar ao fim, o dashboard continua no ar; para repetir, pare com Ctrl+C e
-execute novamente. Não use a duração da sessão como medida de desempenho.
+`/api/summary` e o MJPEG em `/camera/cam_demo/stream`. O perfil habilita
+`loop: true`: a captura reabre o clipe ao chegar ao fim, sem seguir seu
+ritmo de exibição. Para parar, use Ctrl+C. Não use a duração da sessão
+como medida de desempenho.
 
 O perfil escuta somente em loopback. Não exponha a porta por proxy ou túnel.
+O painel permite ativar e desativar as regras de zona sem parar a captura
+nem reiniciar o app, pois este perfil habilita `dashboard.allow_operation_toggle`.
 Os snapshots estão desabilitados e os eventos ficam em `artifacts/demo/`,
 fora do Git. Para limpar os dados da demo, pare a aplicação e remova apenas
 esse diretório.
@@ -46,6 +52,12 @@ esse diretório.
 
 Os links diretos e os SHA-256 estão no manifesto. A configuração usa os arquivos
 verificados em `videos/`, que não são versionados.
+
+O instalador não baixa os quatro MP4s do Blender. Para esse perfil, obtenha
+os originais com a equipe, salve-os em `videos/blender/` e confira
+`sha256sum --check scripts/blender-4cameras-checksums.txt` na raiz do clone.
+Só inicie o app depois que os quatro passarem na verificação. Veja o
+[roteiro de quatro câmeras](ROTEIRO_DEMO_POC.md).
 
 ## Preview e calibração (opcionais, com interface gráfica)
 
@@ -84,5 +96,5 @@ instalado, verifica a configuração local e audita com pip-audit as versões
 instaladas do lock, incluindo pip, setuptools, wheel e build. Somente para
 consultar os avisos do PyPI, a auditoria
 usa a versão pública de PyTorch/torchvision (sem o sufixo `+cpu`); a instalação
-continua usando os wheels CPU do lock. O Ruff é informativo enquanto o projeto
-resolve as violações existentes.
+continua usando os wheels CPU do lock. A cobertura mínima do pytest é 81%
+e o Ruff é obrigatório.

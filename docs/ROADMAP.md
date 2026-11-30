@@ -1,60 +1,39 @@
-# ROADMAP — MUNCK Safety System
+# Roadmap — Munck Safety System
 
-> Estado: **v0.2.0 PRODUCTION READY**  
-> Data: 04/10/2026  
-> Próximo Release: **v0.3.0** (otimizações) → **v1.0.0** (Jetson)
+Escopo: POC local de demonstração, com dashboard em `127.0.0.1:8080`.
 
-## 📊 Timeline
+> **Rascunho — status aguardando aceite do QA.**
 
-AGORA (04/10):     v0.2.0: PRODUCTION
-   └─ Demo executiva em nuvem ✅
-   └─ POC single-camera + `--evidence-dir` ✅
-   
-PRÓXIMAS 2 SEMANAS:    v0.3.0: OTIMIZAÇÕES
-   └─ Task 1: ByteTrack otimizado
-   └─ Task 2: Type hints + error handling
-   └─ Task 3: README.md completo
-   └─ Task 4: Batch processing YOLO
-   └─ Task 5: Logging estruturado
-   
-QUANDO JETSON CHEGAR:     v1.0.0: DEPLOYMENT
-   └─ Converter YOLO11 → TensorRT
-   └─ Deploy em Jetson Orin Nano
-   └─ Teste 24h+ em produção
+## Disponível no repositório (pacote v0.2.0)
 
-## ✅ CONCLUÍDO
-- [x] Sistema funcional com 4 câmeras (v0.2.0)
-- [x] 56 testes unitários passando
-- [x] Simulação com vídeos MP4 em looping
-- [x] Event store estruturado (events.jsonl + SQLite)
-- [x] Dashboard web local (HTTP API)
-- [x] Dashboard em nuvem (React + Vercel)
-- [x] Workflow POC single-camera (PR #5, 04/10/2026)
-- [x] Validação/normalização de `--evidence-dir`
+- [x] POC de uma câmera com zonas por câmera, confirmação, histerese e cooldown.
+- [x] Níveis de atenção e perigo, com respostas sonoras condicionadas ao backend.
+- [x] Suporte a múltiplas fontes com captura independente por câmera; repetição opcional de arquivos locais.
+- [x] Evidências em JSONL, snapshots e SQLite com retenção; CLI para isolar a pasta de evidências.
+- [x] Dashboard integrado em loopback com MJPEG, SSE e exportação CSV, e demo web local separada com player em loop.
+- [x] Estado da operação, da conexão e do vídeo visíveis separadamente, alertas ativos N1/N2 e controle local da operação com opt-in.
+- [x] Demo com dependências travadas e perfil de quatro vídeos do Blender em loop; os MP4s ficam em `videos/blender/`, fora do Git, e são conferidos pelo manifesto `scripts/blender-4cameras-checksums.txt`.
+- [x] [Benchmark sintético](BENCHMARK.md) com gerador Blender, replay sincronizado e relatório. Os jobs dependem da configuração dos assets de cada perfil.
+- [x] Monitor de EPI por zona implementado, desabilitado por padrão e dependente de pesos compatíveis.
+- [x] Suíte automatizada para regras, saúde, EPI, configuração, persistência, CLI e dashboard; CI com cobertura mínima de 81%, Ruff obrigatório e auditoria de dependências.
 
-## 🎯 v0.3.0: OTIMIZAÇÕES (próximo passo confirmado, ~2 semanas)
+## A validar
 
-### Task 1: ByteTrack Otimizado
-**Objetivo:** Reduzir CPU em 30%
-**Tempo:** 1-2h
+- [ ] Repetir a POC com vídeos reais, webcam e RTSP controlados.
+- [ ] Medir desempenho e confiabilidade de quatro fontes simultâneas, inclusive quedas e reconexão.
+- [ ] Selecionar um modelo de EPI compatível e avaliar a eficácia em cenários controlados.
+- [ ] Validar o equipamento, a montagem, os polígonos e as margens com análise de risco formal.
+- [ ] Validar Jetson Orin Nano, exportação TensorRT, consumo, latência e estabilidade em teste prolongado.
 
-### Task 2: Type Hints + Error Handling
-**Objetivo:** Melhorar qualidade
-**Tempo:** 2-3h
+## Planejado, não implementado
 
-### Task 3: Batch Processing YOLO
-**Objetivo:** 3x mais rápido
-**Tempo:** 2h
+- Zonas dinâmicas a partir da posição/ângulo da lança e da análise de risco.
+- Avaliação de otimizações de rastreamento e inferência em lote.
 
-### Task 4: Logging Estruturado
-**Objetivo:** Logs com metadata
-**Tempo:** 1-2h
+Veja o [plano de validação](VALIDATION.md) para os cenários e as metas.
+Este roadmap não é cronograma de release nem declaração de prontidão
+operacional.
 
-### Task 5: Compression de Events
-**Objetivo:** -60% disk space
-**Tempo:** 1h
-
----
-
-**Status:** Ready to Deploy  
-**Próximo:** Aprovação do Chefe
+O [relatório da PoC de setembro de 2026](MUNCK_Safety_PoC.pdf) é um registro
+histórico; suas medições, estimativas de hardware e prazos não descrevem
+o estado atual do repositório.

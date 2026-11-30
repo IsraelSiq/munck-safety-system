@@ -1,199 +1,189 @@
 # Arquitetura — Munck Safety System
 
+POC local de demonstração; dashboard integrado em `127.0.0.1:8080`.
+
+> **Rascunho — status aguardando aceite do QA.**
+
 ## Visão de alto nível
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Jetson Orin Nano                         │
-│                                                                 │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐       │
-│  │ CameraCapture (thread por câmera)                    │       │
-│  │  cam_frente_esq   cam_frente_dir   cam_tras_*        │       │
-│  └──────┬───┘  └──────┬───┘  └──────┬───┘  └──────┬───┘       │
-│         │              │              │              │            │
-│         └──────────────┴──────────────┴──────────────┘           │
-│                              │ Frame                             │
-│                    ┌─────────▼──────────┐                        │
-│                    │  PersonDetector    │  YOLO11 + ByteTrack    │
-│                    │  (inferência)      │                        │
-│                    └─────────┬──────────┘                        │
-│                              │ List[Detection]                   │
-│               ┌──────────────┼──────────────┐                    │
-│               │              │              │                    │
-│    ┌──────────▼───┐  ┌───────▼──────┐  ┌───▼──────────┐        │
-│    │ RulesEngine  │  │  PPEDetector │  │ HealthMonitor│        │
-│    │ (intrusão)   │  │  (EPI)       │  │ (watchdog)   │        │
-│    └──────────┬───┘  └───────┬──────┘  └───┬──────────┘        │
-│               │              │              │                    │
-│               └──────────────┴──────────────┘                    │
-│                              │ SafetyEvent                       │
-│                    ┌─────────▼──────────┐                        │
-│                    │   AlarmManager     │                        │
-│                    │  som+snapshot+JSONL│                        │
-│                    └─────────┬──────────┘                        │
-│                              │                                   │
-│                    ┌─────────▼──────────┐                        │
-│                    │    EventStore      │  SQLite WAL            │
-│                    └─────────┬──────────┘                        │
-│                              │                                   │
-│                    ┌─────────▼──────────┐                        │
-│                    │  DashboardServer   │  HTTP :8080            │
-│                    └────────────────────┘                        │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    Source["Webcam / arquivo / RTSP"] --> Capture["CameraCapture: thread e fila por câmera"]
+    Capture --> Person["PersonDetector: YOLO + ByteTrack"]
+    Person --> Rules["RulesEngine: zonas por câmera, com operação ativa"]
+    HTTP -->|alternância local com opt-in| Rules
+    Rules -->|estado e alertas ativos| HTTP
+    Person --> JPEG["Anotações e JPEG"]
+    JPEG --> HTTP["DashboardServer opcional: HTTP / MJPEG / SSE"]
+    Person --> PPE["PPEDetector opcional"]
+    PPE --> Monitor["PPEMonitor"]
+    Rules -->|ocupação por zona| Monitor
+    Rules -->|eventos| Alarm["AlarmManager"]
+    Capture -->|fonte indisponível| Alarm
+    Health["HealthMonitor: modelo, câmeras, disco e heartbeat"] --> Alarm
+    Monitor -->|eventos| Alarm
+    Alarm --> JSONL["events.jsonl + JPG quando aplicável"]
+    Alarm --> Sound["Som em thread separada quando aplicável"]
+    Alarm --> Store["EventStore: SQLite"]
+    Alarm -->|evento ao vivo SSE| HTTP
+    Store -->|consultas, CSV e histórico SSE| HTTP
+    JSONL -->|arquivos JPG| HTTP
 ```
 
-## Princípios de design
+`app.main` inicia um capturador por fonte e consulta cada fila de forma não
+bloqueante. Sem quadros disponíveis, aguarda a sinalização de um capturador.
+A fila comporta quatro quadros: webcam/RTSP descartam o mais antigo quando
+enche, enquanto arquivos locais esperam espaço e preservam a ordem de
+decodificação. Falhas de leitura podem iniciar reconexão. No fim de um
+arquivo local com `loop: true`, a captura reabre o arquivo e registra
+`video_loop_restart`. Se não conseguir ler nenhum quadro, pode entrar
+na espera de reconexão. Sem repetição, o EOF registra `video_finished` e
+encerra só aquela captura: quando a fonte passa de online para offline, o
+app publica `STREAM_LOST`, mesmo em EOF normal. Quadros já na fila ainda
+são processados sem recolocar a câmera online. Não há controle de cadência
+por timestamp nem sincronização de reinícios. O pipeline não depende de
+Jetson nem de um número fixo de câmeras; a inferência não é em lote.
 
-**1. IA separada das regras de segurança**
-O detector informa o que vê (detecções, confiança, posição, `track_id`).
-O motor de regras — código determinístico e testável sem modelo — decide se houve intrusão e qual a resposta.
+`PersonDetector` usa `YOLO.track(..., tracker="bytetrack.yaml", persist=True)`
+com uma instância de modelo por câmera, sem compartilhar o rastreador se
+uma instância não carregar. Só são retornadas caixas da classe pessoa com
+ID de track, que não é uma identidade global entre câmeras. Lista vazia é
+uma inferência válida sem tracks; falha retorna `None`, não avança as
+regras e dispara uma verificação imediata de saúde sem adiar o tick
+periódico.
 
-**2. Falha nunca é silenciosa**
-`CAMERA_OFFLINE`, `STREAM_LOST`, `STORAGE_FULL` e `MODEL_UNAVAILABLE` geram eventos explícitos.
-Ausência de detecção por falha técnica nunca é interpretada como ausência de pessoa.
+## Regras por zona e EPI
 
-**3. Alarm path independente do dashboard**
-O alarme sonoro e o snapshot são gerados pelo `AlarmManager` antes de qualquer persistência.
-O dashboard é um consumidor de eventos, não um intermediário de segurança.
+`RulesEngine.process` usa o centro inferior da caixa normalizada e
+`Polygon.contains`: a borda não conta como dentro. Avalia todos os polígonos
+da câmera independentemente e retorna a ocupação imediata
+`{zone_id: {track_id, ...}}`, antes da confirmação do alerta. A configuração
+rejeita IDs de câmera e IDs de zona duplicados.
 
-**4. Fail-safe para EPI**
-Modelo de EPI indisponível → resultado inconclusivo.
-Inconclusivo não gera `PPE_NON_COMPLIANT` — apenas ausência confirmada por janela temporal acusa.
+- Fora da operação, a ocupação é vazia. `--operation-active` define o
+  estado inicial. Com opt-in, o dashboard permite alternar o estado em
+  execução; não há acionamento por sensor. O setter do motor emite
+  `OPERATION_START` / `OPERATION_END`; ao desativar, encerra os alertas
+  ativos com `ATTENTION_END` ou `INTRUSION_END`, conforme o nível. O
+  encerramento do app também desativa a operação antes de fechar o
+  dashboard e o SQLite.
+- Cada track precisa de `confirmation_frames` quadros consecutivos dentro
+  e `hysteresis_frames` quadros processados sem ele na zona para encerrar.
+  Perder o track em uma inferência válida conta como ausência; não receber
+  quadro ou falhar na inferência não avança o contador. O cooldown é por
+  zona/track desde o último início. Estados inativos antigos são descartados
+  após 60 s sem o track na zona, durante o processamento.
+- Zonas `attention` emitem `ATTENTION_START` (WARNING) e
+  `ATTENTION_END` (INFO); zonas `critical`, `INTRUSION_START` (CRITICAL)
+  e `INTRUSION_END` (INFO) na saída normal.
+- EPI é opcional e desabilitado por padrão. Quando ligado e há pessoas
+  detectadas, `PPEDetector` infere no quadro inteiro e associa itens à caixa
+  da pessoa por IoU > 0,1. Use pesos especializados com as classes 0–4 na
+  ordem `HELMET`, `VEST`, `GLOVES`, `BOOTS`, `GOGGLES`. No app, somente
+  tracks ocupando zonas cadastradas em `ppe_zones` durante a operação são
+  avaliados; a avaliação não espera o alerta de intrusão.
+- Resultado sem caixas de EPI associadas (inclusive modelo indisponível) é
+  inconclusivo, não uma violação. A ausência de item exigido em avaliações
+  conclusivas após a janela gera `PPE_NON_COMPLIANT` (WARNING), com cooldown.
+  Conformidade ou saída observada encerra violação ativa com
+  `PPE_COMPLIANT` (INFO). Um quadro sem detecção de pessoa não chama o
+  monitor EPI no app.
 
----
+## Eventos, saúde e evidências
 
-## Módulos
+`Detection` leva `camera_id`, `track_id`, `bbox` normalizada,
+`confidence` e timestamp monotônico. `SafetyEvent` leva `kind`,
+`severity`, `camera_id`, `track_id`, `zone_id`, `message`,
+timestamp de relógio e frame opcional. Os registros JSONL usam `ts` UTC
+em ISO 8601; consultas ao SQLite incluem também o nome relativo do snapshot
+quando salvo.
 
-### `camera/capture.py` — CameraCapture
-- Thread dedicada por câmera
-- Fila sem bloqueio (frame mais recente descarta o anterior se cheia)
-- Reconexão automática com delay configurável
-- Callback `on_health_change` ao mudar estado
+`HealthMonitor.tick` verifica timeout das câmeras, disponibilidade do modelo
+de pessoas e disco livre no filesystem raiz. Emite `CAMERA_OFFLINE` por
+timeout de câmera antes online, `MODEL_UNAVAILABLE` (CRITICAL),
+`STORAGE_FULL` (WARNING) e `HEARTBEAT` (INFO). A captura pode notificar
+`STREAM_LOST` (WARNING) ao passar de online para offline, inclusive no
+fim de arquivo sem loop. O monitor calcula
+`FAILED` sem modelo ou sem câmeras online, `DEGRADED` com parte delas
+offline e `OK` com todas online e modelo disponível. Esses estados não são
+um endpoint de saúde do dashboard.
 
-### `detector/person_detector.py` — PersonDetector
-- Wrapper sobre YOLO11 + ByteTrack
-- Normaliza coordenadas para `[0, 1]`
-- Nunca lança exceção — falhas retornam lista vazia e logam o erro
-- `available: bool` consultável pelo orquestrador
+`AlarmManager` tenta gravar todos os eventos em JSONL e SQLite. Toca som
+somente em `INTRUSION_START` e `ATTENTION_START`. Tenta salvar snapshots
+para `INTRUSION_START` e `MODEL_UNAVAILABLE` se `save_snapshots` estiver
+habilitado e houver frame; o app não fornece frame para `MODEL_UNAVAILABLE`.
+O SQLite é inicializado mesmo com dashboard desabilitado. O app valida a pasta
+de evidências e `snapshots/` antes de gravar, aplica permissão 0700 e recusa
+redirecionamentos nessas pastas. Na partida, tenta migrar JPGs legados da raiz
+para `snapshots/`. Se a gravação do JPG falhar, o evento não recebe referência
+ao arquivo. A retenção descarta registros antigos do SQLite, linhas do JSONL
+e JPGs elegíveis na partida e a cada hora. As consultas do dashboard também
+filtram eventos vencidos independentemente do descarte físico.
 
-### `rules/engine.py` — RulesEngine
-- Estado por `(track_id, zone_id)` em `_TrackState`
-- `confirmation_frames`: N frames consecutivos antes de disparar
-- `cooldown_s`: tempo mínimo entre eventos do mesmo `(track_id, zone_id)`
-- `hysteresis_frames`: M frames fora da zona antes de encerrar evento
-- `operation_active`: setter que emite `OPERATION_START`/`END` e limpa estados
+Além do loop principal e das threads de captura (que também podem emitir
+eventos), há threads do servidor HTTP e de suas requisições, de ping SSE
+e threads de áudio por alerta sonoro.
 
-### `ppe/detector.py` — PPEDetector
-- YOLO especializado em EPI (capacete, colete, luvas, botas, óculos)
-- Associa EPI a `track_id` por IoU ≥ 0.1 com bbox da pessoa
-- Indisponibilidade → `PPEDetection(detected=frozenset(), confidence={})` (inconclusivo)
+## Dashboard integrado HTTP
 
-### `ppe/monitor.py` — PPEMonitor
-- Estado por `(track_id, zone_id)` em `_PPETrackState`
-- Confirmação por janela temporal (`confirmation_window_s`), não por frames
-- `PPE_NON_COMPLIANT` com severidade `WARNING` (sem sirene)
-- `PPE_COMPLIANT` fecha o ciclo ao retornar à conformidade
+`app.main` serve HTML/JS embutidos em `dashboard/server.py`, sem Flask e
+sem depender de `dashboard/index.html`. A página mostra MJPEG anotado
+(caixas, IDs e polígonos) e log de até 200 eventos. Faixa e bordas indicam
+alertas ativos: N1 em âmbar e N2 em vermelho, com prioridade para N2.
+**Reconhecer** esconde o nível exibido no navegador sem mudar o motor,
+o histórico ou o áudio; um novo alerta do mesmo nível faz o destaque voltar.
+O replay preenche apenas o log. O painel consulta `/api/summary` a cada
+5 s para sincronizar alertas, operação e câmeras, independentemente do SSE.
 
-### `alarm/manager.py` — AlarmManager
-- Alarme sonoro: arquivo .wav/.ogg via pygame ou beep de terminal como fallback
-- Snapshot JPG no momento do evento
-- Log JSONL auditável em `artifacts/events.jsonl`
-- Integração opcional com `EventStore` (passa `snapshot_path` para o SQLite)
+Conexão SSE, operação e estado de vídeo são indicadores distintos. Um
+cartão pode mostrar vídeo saudável, aguardar a primeira imagem ou indicar
+fonte indisponível, escurecendo o último frame se houver. O contador exige
+câmera online e frame recente segundo `camera_timeout_s`. Os eventos
+`STREAM_LOST` e `CAMERA_OFFLINE` recebidos ao vivo pelo SSE já marcam
+o cartão indisponível, sem esperar a próxima consulta. O tempo exibido
+conta desde a abertura da página. O MJPEG envia o último JPEG disponível
+ao abrir e somente versões novas depois.
 
-### `dashboard/store.py` — EventStore
-- SQLite com `PRAGMA journal_mode=WAL` (leituras não bloqueiam escritas)
-- Filtros: `kind`, `severity`, `camera_id`, `zone_id`, `since_ts`, `until_ts`
-- Paginação configurável
-- Exportação CSV
-- Purge automático por `retention_days`
+| Endpoint | Retorno |
+|---|---|
+| `GET /` | Dashboard embutido. |
+| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable` e `active_alerts`. |
+| `GET /api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
+| `GET /api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
+| `GET /snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. |
+| `GET /camera/<camera_id>/stream` | Stream MJPEG. |
+| `GET /events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
+| `POST /api/operation` | Altera o estado com JSON `{"active": true}` ou `{"active": false}` e retorna `operation_active`. Requer opt-in, origem local correspondente ao dashboard e token da interface; fica indisponível no encerramento. |
 
-### `dashboard/server.py` — DashboardServer
-- `http.server` stdlib — zero dependências adicionais
-- SPA HTML inline (sem build step)
-- Endpoints: `/`, `/api/events`, `/api/summary`, `/api/export.csv`, `/snapshots/<file>`
-- Thread daemon — não bloqueia o loop principal
+Não há autenticação nem TLS; quando ativo, o servidor integrado exige
+`localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
+exponha por proxy ou túnel. Não inicie o
+[legado `web_server.py`](CLOUD_DEMO.md): é separado, usa Flask e Socket.IO
+e escuta em `0.0.0.0:5000`.
 
-### `utils/health.py` — HealthMonitor
-- Heartbeat periódico via `HEARTBEAT`
-- `CAMERA_OFFLINE` quando frame não chega em `camera_timeout_s`
-- `STORAGE_FULL` quando espaço livre cai abaixo do limiar
-- Computa `SystemHealth.status`: `OK` / `DEGRADED` / `FAILED`
+## Replay do benchmark
 
----
+O [benchmark sintético](BENCHMARK.md) não passa pelo dashboard nem pela
+captura assíncrona do app. `munck_safety.bench` lê vídeos locais com o
+mesmo FPS e número de quadros, usa detector em CPU e alimenta o motor de
+zonas com o relógio do vídeo (`frame_idx / fps`). A saída é
+`detections.jsonl` e `events.jsonl`, usados pela avaliação contra a
+referência do Blender. Não mede a latência do dashboard ou do alarme.
 
-## Captura e armazenamento de evidências
+## Configuração JSON
 
-Ao detectar um evento, o `AlarmManager` grava o snapshot JPG e uma linha em
-`events.jsonl` em `alarm.artifacts_dir` e então persiste o evento no `EventStore`
-(`dashboard.db_path`). O `DashboardServer` serve os snapshots do mesmo diretório.
+| Chave | Comportamento e padrões |
+|---|---|
+| `cameras` | Lista com `camera_id` e `source` como string (índice, caminho ou URL); `width` 1280, `height` 720 e `fps` 15 solicitados ao OpenCV, sem garantia da fonte; `max_failures` 10 e `reconnect_delay_s` 5; `loop` (false) só vale para arquivo local. |
+| `zones` | Lista com `zone_id`, `camera_id` cadastrado, `points` (mín. 3 pares `x`, `y` em [0,1]), `label` (padrão `zona`) e `level` (`critical` por padrão ou `attention`). |
+| `detector` | `model_path` (`yolo11n.pt`), `confidence_threshold` (0,45), `iou_threshold` (0,5), `device` (`cpu`). Não há opção `classes`: o detector usa a classe pessoa (0). |
+| `rules` | `confirmation_frames` (3), `cooldown_s` (10) e `hysteresis_frames` (5). |
+| `alarm` | `sound_file` (opcional) e `volume` (1) para o som crítico via pygame; `artifacts_dir` (`artifacts`), `save_snapshots` (true) e limiar `disk_min_free_mb` (500). |
+| `health` | `heartbeat_interval_s` (10; também é a cadência das verificações) e `camera_timeout_s` (5). |
+| `ppe_detector` | `enabled` (false), `model_path` (`yolo11n-ppe.pt`), `confidence_threshold` (0,4), `device` (`cpu`). |
+| `ppe_zones` | Vazia por padrão; entradas com `zone_id` cadastrado em `zones`, lista `required_ppe`, `confirmation_window_s` (5) e `cooldown_s` (30). |
+| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true nos perfis `demo.json` e `blender_4cameras.json`). |
+| `log_level` | Nível do log estruturado; padrão `INFO`. |
 
-### Normalização e validação de `--evidence-dir`
-
-Em `app.py`, `_parse_evidence_dir` aplica `strip()` ao valor e rejeita vazio
-(`argparse.ArgumentTypeError`). `_configure_evidence_dir` normaliza novamente
-(defesa em profundidade; `ValueError` se vazio) e define
-`alarm.artifacts_dir = <dir>` e `dashboard.db_path = <dir>/events.db`, de modo que
-todas as evidências de uma rodada ficam no mesmo diretório. Sem a flag, valem
-os caminhos da configuração.
-
-## Fluxo de dados por frame
-
-```
-CameraCapture.get_frame()
-    → Frame(camera_id, image, timestamp)
-    → PersonDetector.detect(image, camera_id)
-        → List[Detection(camera_id, track_id, bbox, confidence)]
-    → RulesEngine.process(detections, camera_id, frame)
-        → para cada zona da câmera:
-            → _foot_in_zone(det, polygon)  ← shapely
-            → _handle_entry / _handle_exit
-            → emit SafetyEvent → AlarmManager.handle()
-    → PPEDetector.detect(image, detections, camera_id)  ← se habilitado
-        → List[PPEDetection(track_id, detected, confidence)]
-    → PPEMonitor.process(ppe_results, zone_id, camera_id)
-        → _handle_entry / _handle_exit (janela temporal)
-        → emit SafetyEvent → AlarmManager.handle()
-```
-
----
-
-## Contratos de dados
-
-```python
-# Detecção de pessoa — saída do detector
-@dataclass(frozen=True)
-class Detection:
-    camera_id: str
-    track_id: int
-    bbox: BoundingBox          # normalizado [0,1]
-    confidence: float
-    timestamp: float           # monotonic
-
-# Evento de segurança — contrato entre motor e alarme
-@dataclass
-class SafetyEvent:
-    kind: EventKind            # INTRUSION_START, PPE_NON_COMPLIANT, ...
-    severity: Severity         # CRITICAL, WARNING, INFO
-    camera_id: Optional[str]
-    track_id: Optional[int]
-    zone_id: Optional[str]
-    message: str
-    timestamp: float
-    frame: Optional[np.ndarray]   # snapshot opcional
-```
-
----
-
-## Thread model
-
-```
-main thread
-├── CameraCapture-cam_frente_esq  (daemon thread)
-├── CameraCapture-cam_frente_dir  (daemon thread)
-├── CameraCapture-cam_tras_esq    (daemon thread)
-├── CameraCapture-cam_tras_dir    (daemon thread)
-└── dashboard-http                (daemon thread)
-```
-
-O loop principal é single-thread exceto pelas capturas.
-Toda a lógica de inferência, regras, EPI e alarme roda no thread principal — sem race conditions.
+`--evidence-dir` sobrescreve `alarm.artifacts_dir` e `dashboard.db_path`.
+Sem a opção, os dois caminhos são independentes.

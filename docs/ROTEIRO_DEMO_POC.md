@@ -133,7 +133,8 @@ também deixa um JPEG para consultar.”
 Compare `id`, `kind`, `severity`, `camera_id`, `zone_id` e
 `track_id` com o SSE. Aponte o filtro por câmera e troque o ID para consultar
 os outros cartões. Copie `snapshot` de uma entrada crítica e abra
-`http://127.0.0.1:8080/snapshots/<snapshot>`. O arquivo
+`http://127.0.0.1:8080/snapshots/<snapshot>`. Se a gravação falhar, o
+evento ainda aparece e `snapshot` fica nulo. O arquivo, quando gravado,
 `snapshot_<timestamp>_<camera_id>_INTRUSION_START.jpg` fica em
 `$DEMO/snapshots/`: é o JPEG do frame da confirmação, sem as anotações
 do MJPEG. O log do dashboard não tem link direto para o JPEG.
