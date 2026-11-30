@@ -4,8 +4,10 @@ Para a **POC local de demonstração**, use o
 [dashboard integrado](ARCHITECTURE.md#dashboard-integrado-http) em
 <http://127.0.0.1:8080/> e siga o [guia de instalação](INSTALL-DEMO.md).
 
-**Não inicie o legado `web_server.py`: o servidor de desenvolvimento
-Werkzeug escuta em `0.0.0.0:5000`, em todas as interfaces, sem autenticação.**
+**Não inicie o legado `web_server.py` para a POC.** Ele usa o servidor de
+desenvolvimento Werkzeug, sem autenticação. A porta é 5000 e o bind padrão
+é `127.0.0.1`. Se `MUNCK_WEB_HOST` for definido como `0.0.0.0`, escuta
+em todas as interfaces em `0.0.0.0:5000`; não faça isso na demonstração.
 
 > **Rascunho — status aguardando aceite do QA.**
 

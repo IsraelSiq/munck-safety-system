@@ -7,7 +7,9 @@ operacional. EPI, alarmes sonoros e câmeras reais não fazem parte deste perfil
 
 > **Rascunho — comandos e status aguardam aceite do QA.**
 
-**Não inicie o legado `web_server.py`: ele escuta em `0.0.0.0:5000`.**
+**Não inicie o legado `web_server.py`.** Ele usa a porta 5000, sem
+autenticação, e pode escutar em `0.0.0.0:5000` se configurado para todas
+as interfaces. Use só o dashboard integrado na porta 8080.
 
 ## Instalar e executar
 

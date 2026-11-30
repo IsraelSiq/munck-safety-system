@@ -20,11 +20,19 @@ validá-la exige um modelo adequado e um protocolo separado.
 
 ## Preparar a demonstração
 
-1. Instale o projeto e suas dependências no ambiente Python:
+1. Siga o [guia de instalação local](INSTALL-DEMO.md) na raiz do clone.
+   Ative o ambiente instalado e faça uma cópia local do perfil:
 
    ```bash
-   python -m pip install -e .
+   source .venv/bin/activate
+   mkdir -p artifacts
+   POC_CONFIG=artifacts/poc-single-camera-local.json
+   cp config/poc-single-camera.json "$POC_CONFIG"
    ```
+
+   Na cópia, ajuste `detector.model_path` para `videos/yolo11n.pt`:
+   o instalador baixa o peso em `videos/`, mas o perfil original aponta
+   para `yolo11n.pt` na raiz.
 
 2. Grave ou obtenha vídeos de uso autorizado com uma câmera fixa e uma pessoa
    real. Para a sequência principal, use uma pessoa visível que começa fora da
@@ -40,7 +48,7 @@ validá-la exige um modelo adequado e um protocolo separado.
    `scripts/generate_test_videos.py` desenha retângulos e serve apenas para
    verificar visualmente o fluxo; não valida a capacidade do detector.
 
-3. Calibre o polígono em `config/poc-single-camera.json` para o enquadramento
+3. Calibre o polígono em `$POC_CONFIG` para o enquadramento
    utilizado. Os pontos são coordenadas normalizadas de 0 a 1; os valores
    incluídos são apenas um exemplo e não representam uma zona real de operação.
 
@@ -54,17 +62,17 @@ da configuração é convertido no índice inteiro da webcam pelo capturador.
 
 ## Calibrar a zona
 
-Com OpenCV com suporte a GUI e sessão gráfica, use a ferramenta sobre a
-mesma fonte que será usada na POC:
+Prepare o [ambiente GUI separado](INSTALL-DEMO.md#preview-e-calibração-opcionais-com-interface-gráfica)
+e use a ferramenta sobre a mesma fonte que será usada na POC:
 
 ```bash
-python scripts/calibrate_zone.py --source videos/poc_entrada_saida.mp4 \
+artifacts/gui-venv/bin/python scripts/calibrate_zone.py --source videos/poc_entrada_saida.mp4 \
   --camera-id poc_camera --zone-id poc_zona
 ```
 
 Clique para adicionar vértices, `Backspace` remove o último, `Enter` salva e
 `ESC` cancela. Copie o polígono normalizado (0 a 1) para `zones` em
-`config/poc-single-camera.json` e confira que o `camera_id` coincide com o da
+seu perfil local e confira que o `camera_id` coincide com o da
 câmera configurada. A ferramenta não grava `level`; a zona da POC é
 crítica por padrão. Refaça a calibração se o enquadramento mudar.
 
@@ -83,7 +91,7 @@ Com um vídeo controlado chamado `videos/poc_entrada_saida.mp4`:
 
 ```bash
 python -m munck_safety.app \
-  --config config/poc-single-camera.json \
+  --config "$POC_CONFIG" \
   --source videos/poc_entrada_saida.mp4 \
   --operation-active \
   --evidence-dir artifacts/poc-entrada-saida
@@ -112,7 +120,7 @@ Use um vídeo real em que a pessoa permaneça fora do polígono:
 
 ```bash
 python -m munck_safety.app \
-  --config config/poc-single-camera.json \
+  --config "$POC_CONFIG" \
   --source videos/poc_fora_zona.mp4 \
   --operation-active \
   --evidence-dir artifacts/poc-fora-zona
@@ -127,7 +135,7 @@ perfil, o controle de operação pelo dashboard está desabilitado:
 
 ```bash
 python -m munck_safety.app \
-  --config config/poc-single-camera.json \
+  --config "$POC_CONFIG" \
   --source videos/poc_dentro_sem_operacao.mp4 \
   --evidence-dir artifacts/poc-sem-operacao
 ```

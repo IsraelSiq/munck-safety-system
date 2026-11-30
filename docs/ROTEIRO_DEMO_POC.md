@@ -1,7 +1,7 @@
-# Roteiro de demonstração — POC local do Munck Safety (4 min)
+# Roteiro de demonstração — Munck Safety (4 min)
 
-**Objetivo:** mostrar quatro vistas do mesmo cenário sintético no dashboard
-integrado de `munck_safety.app` → `DashboardServer`, em
+**Objetivo da POC local de demonstração:** mostrar quatro vistas do mesmo
+cenário sintético no dashboard integrado de `munck_safety.app` → `DashboardServer`, em
 <http://127.0.0.1:8080/>. Os MP4s do Blender simulam as quatro câmeras do
 Munck; não há câmeras físicas ligadas.
 
@@ -15,8 +15,9 @@ Munck; não há câmeras físicas ligadas.
 
 ## Preparação (fora do cronômetro)
 
-Da raiz do repositório, prepare o ambiente Python do projeto com as
-dependências de `requirements.txt` e o peso `videos/yolo11n.pt`. Coloque
+Da raiz do repositório, use `bash scripts/setup_demo.sh` conforme o
+[guia de instalação](INSTALL-DEMO.md) para preparar o ambiente e obter o
+peso verificado `videos/yolo11n.pt`. Coloque
 os quatro anexos nas rotas abaixo. Eles **não estão no Git**; obtenha os
 originais antes do ensaio. Cada clipe tem 640 × 480, 24 fps e 3 min de vídeo.
 
@@ -33,8 +34,9 @@ sha256sum --check scripts/blender-4cameras-checksums.txt
 
 Prossiga só se os quatro arquivos retornarem `OK`. Use apenas o dashboard
 integrado em `127.0.0.1:8080` e uma pasta de evidências nova por rodada.
-**Não inicie o servidor legado `src/munck_safety/web_server.py`: quando executado
-diretamente, ele escuta em `0.0.0.0:5000` (todas as interfaces).**
+**Não inicie o servidor legado `src/munck_safety/web_server.py`: ele não faz
+parte da POC.** A porta 5000 fica em loopback por padrão e pode ser exposta
+em `0.0.0.0:5000` com `MUNCK_WEB_HOST`.
 [Servidor legado][legacy].
 
 ```bash
@@ -197,11 +199,18 @@ os clipes se repetem até parar o app. [Parada][stop],
   online sem primeiro frame; **Indisponível** mostra a última imagem
   escurecida e congelada quando há frame, ou **sem sinal de vídeo**
   quando não há. O contador **Câmeras Online** acompanha `cameras_online`.
+  Um JPEG vencido também torna o cartão indisponível, mesmo com captura
+  ativa. Um alerta pendente dessa câmera pode aparecer como **Último
+  estado conhecido**, sem borda de alerta ao vivo.
   Uma perda de stream ou um timeout pode gerar `STREAM_LOST` ou
   `CAMERA_OFFLINE` sem derrubar o SSE. A faixa **SSE desconectado —
   reconectando…** indica perda da conexão de eventos, não de um clipe.
   [Câmera][camera], [resumo][routes], [estado da câmera][camera-state],
   [perda da fonte][stream-lost], [saúde][health], [conexão][connection].
+- **Modelo e tempo ativo.** A operação pode aparecer como degradada se
+  o modelo estiver indisponível; isso não é uma pausa solicitada pelo
+  apresentador. O resumo informa `model_available` e `uptime_s`; **Tempo
+  ativo** se refere ao servidor, não à aba do navegador. [Resumo][routes].
 
 ## Retenção, privacidade e encerramento
 
@@ -233,10 +242,12 @@ os clipes se repetem até parar o app. [Parada][stop],
   5. Os quatro clipes de entrada ficam fora de `$DEMO`; a limpeza da sessão
      não os apaga.
 
-## Verificação do ensaio
+## Registro histórico do ensaio
 
 Código executado: `main` `4204f4472105849272833657f0af16d90c4c523a`,
 com os [PRs #34][phase3], [#36][blender] e [#38][blender-loop].
+As observações abaixo são dessa rodada, não resultados finais do
+[benchmark sintético](BENCHMARK.md) nem uma validação da versão atual.
 
 - Os quatro hashes bateram. Com o perfil do repositório sem alterações
   e YOLO11n em CPU, os quatro cartões ficaram saudáveis com SSE conectado.
@@ -256,38 +267,38 @@ com os [PRs #34][phase3], [#36][blender] e [#38][blender-loop].
   desconectou o SSE. Não foi provocada falha de câmera nesse ensaio.
 
 [cfg]: ../config/blender_4cameras.json#L1-L183
-[legacy]: ../src/munck_safety/web_server.py#L166-L193
+[legacy]: ../src/munck_safety/web_server.py#L189-L195
 [geo]: ../src/munck_safety/rules/engine.py#L301-L303
 [foot]: ../src/munck_safety/models.py#L73-L100
-[startup]: ../src/munck_safety/app.py#L54-L199
+[startup]: ../src/munck_safety/app.py#L77-L210
 [detector]: ../src/munck_safety/detector/person_detector.py#L76-L134
-[mjpeg]: ../src/munck_safety/app.py#L330-L360
-[client]: ../src/munck_safety/dashboard/server.py#L409-L467
-[routes]: ../src/munck_safety/dashboard/server.py#L812-L863
-[capture]: ../src/munck_safety/camera/capture.py#L92-L161
+[mjpeg]: ../src/munck_safety/app.py#L339-L369
+[client]: ../src/munck_safety/dashboard/server.py#L473-L535
+[routes]: ../src/munck_safety/dashboard/server.py#L917-L972
+[capture]: ../src/munck_safety/camera/capture.py#L94-L163
 [operation]: ../src/munck_safety/rules/engine.py#L113-L184
-[health]: ../src/munck_safety/utils/health.py#L49-L100
+[health]: ../src/munck_safety/utils/health.py#L53-L118
 [entry]: ../src/munck_safety/rules/engine.py#L186-L227
 [exit]: ../src/munck_safety/rules/engine.py#L229-L265
-[banner]: ../src/munck_safety/dashboard/server.py#L356-L407
-[styles]: ../src/munck_safety/dashboard/server.py#L88-L109
+[banner]: ../src/munck_safety/dashboard/server.py#L390-L471
+[styles]: ../src/munck_safety/dashboard/server.py#L92-L119
 [alarm]: ../src/munck_safety/alarm/manager.py#L31-L36
 [jpeg]: ../src/munck_safety/alarm/manager.py#L178-L195
-[loop]: ../src/munck_safety/app.py#L220-L256
+[loop]: ../src/munck_safety/app.py#L229-L276
 [publish]: ../src/munck_safety/app.py#L107-L120
-[sse]: ../src/munck_safety/dashboard/server.py#L1017-L1059
+[sse]: ../src/munck_safety/dashboard/server.py#L1133-L1175
 [store]: ../src/munck_safety/dashboard/store.py#L145-L193
-[stop]: ../src/munck_safety/app.py#L295-L318
-[toggle]: ../src/munck_safety/dashboard/server.py#L281-L343
-[api-toggle]: ../src/munck_safety/dashboard/server.py#L870-L952
+[stop]: ../src/munck_safety/app.py#L307-L327
+[toggle]: ../src/munck_safety/dashboard/server.py#L305-L377
+[api-toggle]: ../src/munck_safety/dashboard/server.py#L979-L1061
 [clear]: ../src/munck_safety/rules/engine.py#L267-L298
-[connection]: ../src/munck_safety/dashboard/server.py#L230-L279
-[camera]: ../src/munck_safety/dashboard/server.py#L470-L544
-[camera-state]: ../src/munck_safety/dashboard/server.py#L978-L991
-[stream-lost]: ../src/munck_safety/app.py#L181-L188
-[sse-stop]: ../src/munck_safety/dashboard/server.py#L1226-L1257
-[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1068-L1089
-[sync]: ../src/munck_safety/dashboard/server.py#L567-L626
+[connection]: ../src/munck_safety/dashboard/server.py#L249-L303
+[camera]: ../src/munck_safety/dashboard/server.py#L537-L627
+[camera-state]: ../src/munck_safety/dashboard/server.py#L1087-L1108
+[stream-lost]: ../src/munck_safety/app.py#L189-L197
+[sse-stop]: ../src/munck_safety/dashboard/server.py#L1369-L1400
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1184-L1222
+[sync]: ../src/munck_safety/dashboard/server.py#L650-L724
 [phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
 [blender]: https://github.com/IsraelSiq/munck-safety-system/pull/36
 [blender-loop]: https://github.com/IsraelSiq/munck-safety-system/pull/38

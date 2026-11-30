@@ -15,6 +15,7 @@ flowchart TD
     Rules -->|estado e alertas ativos| HTTP
     Person --> JPEG["Anotações e JPEG"]
     JPEG --> HTTP["DashboardServer opcional: HTTP / MJPEG / SSE"]
+    Capture -->|saúde e tempo da captura| HTTP
     Person --> PPE["PPEDetector opcional"]
     PPE --> Monitor["PPEMonitor"]
     Rules -->|ocupação por zona| Monitor
@@ -99,8 +100,11 @@ em ISO 8601; consultas ao SQLite incluem também o nome relativo do snapshot
 quando salvo.
 
 `HealthMonitor.tick` verifica timeout das câmeras, disponibilidade do modelo
-de pessoas e disco livre no filesystem raiz. Emite `CAMERA_OFFLINE` por
-timeout de câmera antes online, `MODEL_UNAVAILABLE` (CRITICAL),
+de pessoas e disco livre no filesystem raiz. Uma câmera recém-aberta tem
+até `camera_timeout_s` para entregar o primeiro quadro, verificado no
+próximo tick de saúde. Depois, o timeout usa o timestamp atualizado pela
+captura e pelo consumo de quadros, sem retroceder ao drenar a fila.
+Emite `CAMERA_OFFLINE` por timeout, `MODEL_UNAVAILABLE` (CRITICAL),
 `STORAGE_FULL` (WARNING) e `HEARTBEAT` (INFO). A captura pode notificar
 `STREAM_LOST` (WARNING) ao passar de online para offline, inclusive no
 fim de arquivo sem loop. O monitor calcula
@@ -129,28 +133,38 @@ e threads de áudio por alerta sonoro.
 `app.main` serve HTML/JS embutidos em `dashboard/server.py`, sem Flask e
 sem depender de `dashboard/index.html`. A página mostra MJPEG anotado
 (caixas, IDs e polígonos) e log de até 200 eventos. Faixa e bordas indicam
-alertas ativos: N1 em âmbar e N2 em vermelho, com prioridade para N2.
+alertas ao vivo: N1 em âmbar e N2 em vermelho, com prioridade para N2.
+Alertas sem término de uma câmera indisponível perdem a borda e só
+aparecem na faixa como **Último estado conhecido** se não houver alerta
+ao vivo a exibir.
 **Reconhecer** esconde o nível exibido no navegador sem mudar o motor,
 o histórico ou o áudio; um novo alerta do mesmo nível faz o destaque voltar.
 O replay preenche apenas o log. O painel consulta `/api/summary` a cada
-5 s para sincronizar alertas, operação e câmeras, independentemente do SSE.
+5 s para sincronizar alertas, operação, modelo e câmeras, independentemente do SSE.
+A indisponibilidade do modelo tem faixa própria e, se a operação estiver
+ativa, o painel a marca como degradada. Isso não equivale a desativar a
+operação; as regras não avançam para os quadros em que a inferência falhou.
 
 Conexão SSE, operação e estado de vídeo são indicadores distintos. Um
 cartão pode mostrar vídeo saudável, aguardar a primeira imagem ou indicar
 fonte indisponível, escurecendo o último frame se houver. O contador exige
-câmera online e frame recente segundo `camera_timeout_s`. Os eventos
+câmera online e frame recente segundo `camera_timeout_s`. Se já houver
+JPEG, ele também precisa ter sido publicado dentro desse intervalo:
+uma inferência travada pode deixar o vídeo indisponível mesmo com a
+captura ativa. Os eventos
 `STREAM_LOST` e `CAMERA_OFFLINE` recebidos ao vivo pelo SSE já marcam
-o cartão indisponível, sem esperar a próxima consulta. O tempo exibido
-conta desde a abertura da página. O MJPEG envia o último JPEG disponível
-ao abrir e somente versões novas depois.
+o cartão indisponível, sem esperar a próxima consulta. **Tempo ativo**
+usa o tempo desde o início do servidor. O MJPEG envia o último JPEG
+disponível ao abrir e somente versões novas depois. Ao recuperar a
+câmera ou a conexão SSE, a interface reabre o MJPEG do cartão online.
 
 | Endpoint | Retorno |
 |---|---|
 | `GET /` | Dashboard embutido. |
-| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable` e `active_alerts`. |
+| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable`, `active_alerts`, `model_available` e `uptime_s`. |
 | `GET /api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
 | `GET /api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
-| `GET /snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. |
+| `GET /snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. Se indisponível, retorna 404, com página em português para clientes que aceitam HTML. |
 | `GET /camera/<camera_id>/stream` | Stream MJPEG. |
 | `GET /events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
 | `POST /api/operation` | Altera o estado com JSON `{"active": true}` ou `{"active": false}` e retorna `operation_active`. Requer opt-in, origem local correspondente ao dashboard e token da interface; fica indisponível no encerramento. |
@@ -159,7 +173,8 @@ Não há autenticação nem TLS; quando ativo, o servidor integrado exige
 `localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
 exponha por proxy ou túnel. Não inicie o
 [legado `web_server.py`](CLOUD_DEMO.md): é separado, usa Flask e Socket.IO
-e escuta em `0.0.0.0:5000`.
+e escuta em `127.0.0.1:5000` por padrão. `MUNCK_WEB_HOST=0.0.0.0`
+exporia o legado em todas as interfaces.
 
 ## Replay do benchmark
 

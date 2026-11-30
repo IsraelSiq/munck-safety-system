@@ -7,13 +7,22 @@ retangular **do chassi**, não dos estabilizadores. O benchmark informa perdas
 de detecção e tempo até o **evento lógico**, não latência do áudio, da Jetson
 ou do sistema em campo.
 
+O gerador, o replay e o cálculo de métricas estão no repositório. Os
+vídeos completos do benchmark e as métricas finais ainda não foram
+publicados. Os tempos e limiares deste guia são parâmetros do protocolo,
+não resultados medidos. Os MP4s da
+[demonstração de quatro câmeras](ROTEIRO_DEMO_POC.md) são outro conjunto,
+verificado com um manifesto próprio.
+
 ## Render fora do CI
 
 Na demonstração interativa do Blender, `USAR_HUMANOS = True` em
 `sim/operacao.py` usa os atores riggeados de baixa complexidade. Mude para
 `False` para usar os bonecos articulados originais nas mesmas trajetórias.
-O gerador do benchmark sempre usa os atores riggeados. Na apresentação,
-reproduzir os MP4 prontos não executa o Blender ou o render novamente.
+O gerador do benchmark sempre usa os atores riggeados. A cena mantém a
+orientação de chegada dos atores nos pontos de passagem e deixa a carga
+parada no ponto de depósito entre a soltura do gancho e a próxima coleta.
+Na apresentação, reproduzir os MP4 prontos não executa o Blender.
 
 Requisitos: Blender 4.2 LTS e FFmpeg com libx264. Executar na raiz do repo, com
 um diretório de saída novo. O renderer usa Cycles CPU, 8 amostras com denoise,
@@ -41,9 +50,10 @@ dentro da zona. Episódios já abertos no primeiro quadro ou ainda abertos no
 último são marcados como censurados; nesse último caso, não se inventa saída.
 As fontes dos atores e a licença estão em [sim/actors](../sim/actors/README.md).
 
-## Replay e resultados
+## Replay e leitura do relatório
 
-Instale com `uv sync --locked --python 3.12`. Obtenha `yolo11n.pt` a partir da
+Na raiz do clone, instale com `uv sync --locked --python 3.12 --no-install-project`.
+Obtenha `yolo11n.pt` a partir da
 URL em [scripts/demo-assets.txt](../scripts/demo-assets.txt) e confira o
 SHA-256 antes de executar. Use um diretório de replay por rodada.
 
@@ -53,7 +63,8 @@ weights=videos/yolo11n.pt
 repo="$PWD"
 .venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
   --weights "$weights" --verify-only
-(cd "$dataset" && "$repo/.venv/bin/python" -m munck_safety.bench --config config.json \
+(cd "$dataset" && PYTHONPATH="$repo/src" "$repo/.venv/bin/python" \
+  -m munck_safety.bench --config config.json \
   --weights "$repo/$weights" --output "$repo/artifacts/replay-smoke")
 .venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
   --weights "$weights" --replay artifacts/replay-smoke --output artifacts/report-smoke
@@ -62,8 +73,12 @@ repo="$PWD"
 Como no app, os caminhos relativos dos vídeos são lidos a partir do diretório
 de trabalho. Para um dataset gerado, rode o replay na pasta do próprio dataset.
 
-O replay usa vídeo CFR, CPU, YOLO11n/ByteTrack, `imgsz=640`, confiança 0,45
-e IoU de NMS 0,50. Leia `relatorio.md`, `relatorio.json` e `graficos.svg`.
+O replay lê um quadro por câmera a cada passo do relógio `frame_idx / fps`
+e grava `detections.jsonl` e `events.jsonl`. Os vídeos locais precisam ter
+o mesmo FPS constante e a mesma contagem de quadros, além de corresponder à
+resolução configurada. O replay usa CPU e YOLO11n/ByteTrack; os padrões de
+CLI são `--imgsz 640` e `--threads 1`. No perfil gerado, confiança é 0,45
+e IoU de NMS é 0,50. Leia `relatorio.md`, `relatorio.json` e `graficos.svg`.
 A associação exige IoU ≥0,50, com desempate por proximidade dos pés.
 Para M1–M2, contam entradas observadas com permanência de pelo menos 1 s e
 excursão além da faixa de ±0,25 m. O tempo começa na entrada geométrica.

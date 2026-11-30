@@ -8,12 +8,10 @@ autoriza uso como proteção operacional.
 
 ## Nível 1 — Testes automatizados
 
-Na raiz do projeto, num ambiente virtual:
-
-```bash
-python -m pip install -e '.[dev]'
-python -m pytest tests/ -q --cov=munck_safety --cov-fail-under=81
-```
+Siga [Testes e CI no README](../README.md#-testes-e-ci) para instalar as
+dependências de desenvolvimento e rodar pytest e Ruff na raiz do clone.
+Para os cenários manuais abaixo, instale o app pelo
+[guia local](INSTALL-DEMO.md) e use o Python da `.venv`.
 
 A suíte roda sem câmera real ou inferência sobre vídeo. Ela cobre regras de
 zona (operação inativa não gera intrusão, mas não silencia a aplicação),
@@ -27,7 +25,8 @@ nem latência em campo.
 
 Prepare arquivos autorizados de pessoas reais, com enquadramento fixo e
 intervalos suficientes dentro e fora da zona. Use o [roteiro da POC
-single-camera](POC-v0.1.md) para calibrar e separar as evidências. Os
+com uma câmera](POC-v0.1.md) para preparar `$POC_CONFIG` com o peso
+verificado, calibrar as zonas e separar as evidências. Os
 MP4 gerados por `scripts/generate_test_videos.py` têm desenhos sintéticos e
 não servem de dataset para o detector de pessoas.
 
@@ -42,11 +41,13 @@ não servem de dataset para o detector de pessoas.
 | Desativar durante alerta ativo (perfil com opt-in) | `OPERATION_END` e fim dos alertas ativos por nível; vídeo e detecção continuam. |
 | Fim normal de MP4 sem loop | `video_finished` no terminal e câmera indisponível; o app emite `STREAM_LOST` se a câmera estava online. O app e o SSE continuam ativos. |
 | Fim normal de MP4 em loop | `video_loop_restart` no terminal; a reprodução recomeça sem emitir evento de perda por causa da volta normal. |
+| Captura ativa, publicação de JPEG interrompida | Após o timeout, o cartão fica indisponível; a imagem anterior não comprova vídeo ao vivo. Alertas pendentes dessa câmera podem aparecer como último estado conhecido. |
+| Modelo de pessoas indisponível durante a operação | O painel indica operação degradada; quadros com falha de inferência não avançam as regras de zona. |
 | EPI exigido ausente | Com modelo habilitado e resultado conclusivo durante operação ativa, `PPE_NON_COMPLIANT` após a janela configurada (padrão 5 s). Nenhum resultado associado não conta como violação. |
 | EPI volta a atender os requisitos | `PPE_COMPLIANT` se já havia violação ativa. |
 
 ```bash
-python -m munck_safety.app --config config/poc-single-camera.json \
+python -m munck_safety.app --config "$POC_CONFIG" \
   --source videos/cenario_02_entrada_saida.mp4 --operation-active \
   --evidence-dir artifacts/cenario-02
 python -m json.tool --json-lines artifacts/cenario-02/events.jsonl
@@ -59,7 +60,7 @@ os pesos e os requisitos de zona conforme a [arquitetura](ARCHITECTURE.md#regras
 ## Nível 3 — Webcam controlada
 
 ```bash
-python -m munck_safety.app --config config/poc-single-camera.json \
+python -m munck_safety.app --config "$POC_CONFIG" \
   --source 0 --operation-active --evidence-dir artifacts/webcam
 ```
 
@@ -91,6 +92,7 @@ mas não há sincronização por timestamp entre fontes.
 Para avaliar detecções e eventos contra uma referência sintética com as
 quatro vistas sincronizadas, use o [benchmark](BENCHMARK.md). O replay
 offline mede tempo no vídeo, não latência operacional.
+Os vídeos completos do benchmark e as métricas finais ainda não foram publicados.
 
 ## Nível 5 — RTSP local e reconexão
 
@@ -109,9 +111,9 @@ fonte **depois** de receber frames e depois restaure-a. Registre
 `STREAM_LOST` quando a captura detectar falhas e/ou `CAMERA_OFFLINE`
 quando o monitor detectar timeout de uma câmera antes online; meça o tempo
 até receber novos quadros. O indicador “Câmeras Online” do dashboard
-integrado exige quadro recente, mas a imagem anterior pode permanecer no
-cartão offline; confirme a chegada de novos quadros, não apenas a presença
-de imagem.
+integrado exige captura recente e que o JPEG publicado, se houver, não
+esteja vencido. A imagem anterior pode permanecer no cartão offline;
+confirme a chegada de novos quadros, não apenas a presença de imagem.
 
 ## Nível 6 — Hardware e campo (planejado)
 
