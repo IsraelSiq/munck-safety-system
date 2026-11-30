@@ -62,10 +62,13 @@ O replay usa vídeo CFR, CPU, YOLO11n/ByteTrack, `imgsz=640`, confiança 0,45
 e IoU de NMS 0,50. Leia `relatorio.md`, `relatorio.json` e `graficos.svg`.
 A associação exige IoU ≥0,50, com desempate por proximidade dos pés.
 Para M1–M2, contam entradas observadas com permanência de pelo menos 1 s e
-excursão além da faixa de ±0,25 m. O tempo começa na entrada geométrica;
-alarmes sem correspondência não zeram a perda. As quatro câmeras se combinam
-por pessoa e zona, de modo que um cruzamento só conta uma vez. Para a visão
-por câmera, entram na base os episódios visíveis naquela câmera. A taxa por
+excursão além da faixa de ±0,25 m. O tempo começa na entrada geométrica.
+Um START atribuído à pessoa na faixa de tolerância antes da entrada conta
+com latência de 0 s se o alarme ainda estiver ativo e o track corresponder à
+mesma pessoa na entrada (IoU ≥0,50). Alarmes sem
+correspondência não evitam que uma entrada conte como perdida. As quatro
+câmeras se combinam por pessoa e zona, de modo que um cruzamento só conta uma
+vez. Para a visão por câmera, entram na base os episódios visíveis naquela câmera. A taxa por
 hora do smoke é apenas diagnóstico: 10 s não sustentam uma conclusão de campo.
 No recall M6, **Pessoa por quadro (câmeras combinadas)** conta uma pessoa
 uma vez por quadro quando há pelo menos uma vista elegível. Basta detectá-la

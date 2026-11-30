@@ -75,6 +75,41 @@ def test_benchmark_reports_events_without_double_counting_cameras(tmp_path):
         metrics.evaluate(tmp_path, tmp_path, manifest)
 
 
+@pytest.mark.parametrize(
+    ("start_distance", "end_frame", "identity_switch", "delays"),
+    [
+        (-0.1, None, False, [0]), (-0.1, 1, False, []), (-0.1, 2, False, []),
+        (-0.3, None, False, []), (-0.1, None, True, [0.5]),
+    ],
+)
+def test_early_start_requires_an_active_matching_track(
+    start_distance, end_frame, identity_switch, delays,
+):
+    episode = {
+        "person_id": "p", "level": "critical", "entry_frame_idx": 2,
+        "end_frame_idx_exclusive": 4, "covered": {"a"},
+    }
+    truth = {
+        (frame, "a"): {"p": {"dist_to_boundary_m": {"critical": distance}}}
+        for frame, distance in enumerate((start_distance, -0.05, 0.1, 0.5))
+    }
+    association = {(frame, "a"): {7: "p"} for frame in range(4)}
+    track = {"camera_id": "a", "track_id": 7}
+    events = [{**track, "kind": "INTRUSION_START", "frame_idx": 0}]
+    if end_frame is not None:
+        events.append({**track, "kind": "INTRUSION_END", "frame_idx": end_frame})
+    if identity_switch:
+        truth[2, "a"]["q"] = {"dist_to_boundary_m": {"critical": 0.2}}
+        association[2, "a"] = {7: "q"}
+        association[3, "a"] = {8: "p"}
+        events.append({**track, "kind": "INTRUSION_START", "frame_idx": 3, "track_id": 8})
+    report = metrics.event_metrics(events, association, truth, {0: episode}, ["a"], 2, 4)
+    for view in ("combined", "a"):
+        critical = report[view]["critical"]
+        assert critical["missed"] == (0 if delays else 1)
+        assert critical["alarm_latency_s"]["samples"] == delays
+
+
 def test_geometry_measures_from_chassis_and_clips_projected_polygon():
     dist = signed_zone_distances(-5.06, 6.26, 10.12, 2.52, 16, 5)
     assert dist == {"attention": pytest.approx(9.74), "critical": pytest.approx(0)}

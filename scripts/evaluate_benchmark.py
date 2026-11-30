@@ -134,6 +134,7 @@ def event_metrics(events, association, gt, episodes, cameras, fps, frame_count):
     starts = defaultdict(list)
     counters = Counter()
     active = {}
+    approaching = {}
     latest = {}
     by_frame = defaultdict(list)
     for event in events:
@@ -157,6 +158,7 @@ def event_metrics(events, association, gt, episodes, cameras, fps, frame_count):
             if start:
                 counters[camera, level, "starts"] += 1
                 active[track_key] = person
+                approaching.pop(track_key, None)
                 possible = any(
                     row["dist_to_boundary_m"][level] >= -TOLERANCE_M
                     for row in truth.values()
@@ -165,6 +167,8 @@ def event_metrics(events, association, gt, episodes, cameras, fps, frame_count):
                     counters[camera, level, "false"] += 1
                 elif person is None or truth[person]["dist_to_boundary_m"][level] < -TOLERANCE_M:
                     counters[camera, level, "unassigned"] += 1
+                elif truth[person]["dist_to_boundary_m"][level] <= 0:
+                    approaching[track_key] = (person, frame)
                 else:
                     for idx, episode in by_person[person, level]:
                         if episode["entry_frame_idx"] <= frame < episode["end_frame_idx_exclusive"]:
@@ -172,9 +176,21 @@ def event_metrics(events, association, gt, episodes, cameras, fps, frame_count):
                             break
             else:
                 counters[camera, level, "ends"] += 1
+                approaching.pop(track_key, None)
                 person = active.pop(track_key, None) or person or latest.get((camera, track))
                 if person in truth and truth[person]["dist_to_boundary_m"][level] > TOLERANCE_M:
                     counters[camera, level, "premature"] += 1
+        for key, (person, start_frame) in tuple(approaching.items()):
+            cam, level, track = key
+            if cam != camera or person not in truth:
+                continue
+            if truth[person]["dist_to_boundary_m"][level] <= 0:
+                continue
+            for idx, episode in by_person[person, level]:
+                if frame == episode["entry_frame_idx"] and tracks.get(track) == person:
+                    starts[idx, camera].append(start_frame)
+                    break
+            del approaching[key]
 
     report = {}
     for view in ("combined", *cameras):
@@ -189,7 +205,7 @@ def event_metrics(events, association, gt, episodes, cameras, fps, frame_count):
             for idx, episode in relevant:
                 observed = [f for camera in selected for f in starts[idx, camera]]
                 if observed:
-                    delays.append((min(observed) - episode["entry_frame_idx"]) / fps)
+                    delays.append(max(0, min(observed) - episode["entry_frame_idx"]) / fps)
                 duplicates += any(len(starts[idx, camera]) > 1 for camera in selected)
             missed = len(relevant) - len(delays)
             delays.sort()
