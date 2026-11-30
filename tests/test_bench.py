@@ -53,8 +53,8 @@ def test_replay_synchronizes_frames_and_cooldown(replay_inputs, tmp_path, monkey
     class Detector:
         available = True
 
-        def __init__(self, path, *, imgsz, device, **_):
-            assert (path, imgsz, device) == (str(weights), 640, "cpu")
+        def __init__(self, path, *, imgsz, device, torch_threads, **_):
+            assert (path, imgsz, device, torch_threads) == (str(weights), 640, "cpu", 3)
 
         def detect(self, image, camera_id):
             idx = round(int(image[0, 0, 0]) / 20)
@@ -70,6 +70,7 @@ def test_replay_synchronizes_frames_and_cooldown(replay_inputs, tmp_path, monkey
     output = tmp_path / "output"
     assert bench.main([
         "--config", str(config_path), "--weights", str(weights), "--output", str(output),
+        "--threads", "3",
     ]) == 0
     assert ordered == [(idx, camera) for idx in range(6) for camera in ("a", "b")]
     events = read_rows(output / "events.jsonl")
@@ -113,3 +114,38 @@ def test_replay_does_not_publish_partial_trace_on_inference_failure(
     with pytest.raises(ValueError, match="Falha na inferência: b/0"):
         bench.run_replay(config, weights, output)
     assert list(output.iterdir()) == []
+
+
+def test_replay_restores_threads_after_predictor_setup(replay_inputs, tmp_path, monkeypatch):
+    config, weights = replay_inputs
+    thread_count = 0
+    selected_threads = []
+    thread_changes = []
+
+    def set_threads(threads):
+        nonlocal thread_count
+        thread_count = threads
+        thread_changes.append(threads)
+
+    class Model:
+        def __init__(self, _path):
+            self.initialized = False
+
+        def add_callback(self, event, callback):
+            assert event == "on_predict_start"
+            self.callback = callback
+
+        def track(self, *_args, **_kwargs):
+            if not self.initialized:
+                set_threads(2)
+                self.initialized = True
+            self.callback(self)
+            selected_threads.append(thread_count)
+            return []
+
+    monkeypatch.setattr("ultralytics.YOLO", Model)
+    monkeypatch.setattr(bench.torch, "set_num_threads", set_threads)
+    monkeypatch.setattr(bench.torch, "get_num_threads", lambda: thread_count)
+    bench.run_replay(config, weights, tmp_path / "output", threads=4)
+    assert selected_threads == [4] * 12
+    assert thread_changes == [4, 2, 4, 2, 4]

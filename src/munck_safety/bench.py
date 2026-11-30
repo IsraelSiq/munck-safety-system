@@ -65,6 +65,7 @@ def run_replay(
             iou=config.detector.iou_threshold,
             device="cpu",
             imgsz=imgsz,
+            torch_threads=threads,
         )
         if not detector.available:
             raise ValueError("Detector de pessoas indisponível.")
