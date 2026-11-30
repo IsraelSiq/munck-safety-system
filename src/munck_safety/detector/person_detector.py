@@ -31,11 +31,16 @@ class PersonDetector:
         iou: float = 0.5,
         device: str = "cpu",
         person_class_id: int = 0,
+        *,
+        imgsz: int | None = None,
+        torch_threads: int | None = None,
     ) -> None:
         self._conf = confidence
         self._iou = iou
         self._device = device
         self._cls = person_class_id
+        self._imgsz = imgsz
+        self._torch_threads = torch_threads
         self._model_path = model_path
         self._model = self._load_model(model_path)
         self._models: dict[str, object | None] = {}
@@ -99,6 +104,7 @@ class PersonDetector:
             tracker="bytetrack.yaml",
             persist=True,
             verbose=False,
+            **({"imgsz": self._imgsz} if self._imgsz is not None else {}),
         )
 
         detections: list[Detection] = []
@@ -127,6 +133,14 @@ class PersonDetector:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)
+            if (threads := self._torch_threads) is not None:
+                import torch
+
+                def restore_threads(_predictor: object) -> None:
+                    if torch.get_num_threads() != threads:
+                        torch.set_num_threads(threads)
+
+                model.add_callback("on_predict_start", restore_threads)
             log.info("model_loaded", path=model_path, device=self._device)
             return model
         except Exception as exc:
