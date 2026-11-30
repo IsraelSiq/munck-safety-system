@@ -1,0 +1,31 @@
+name: Benchmark sintético
+
+on:
+  pull_request:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-smoke:
+    if: github.event_name == 'pull_request' && vars.BENCH_SMOKE_SHA256 != ''
+    uses: ./.github/workflows/benchmark-run.yml
+    with:
+      profile: smoke
+      archive_url: ${{ vars.BENCH_SMOKE_URL || 'https://github.com/IsraelSiq/munck-safety-system/releases/download/dataset-v1/bench-smoke.tar.gz' }}
+      archive_sha256: ${{ vars.BENCH_SMOKE_SHA256 }}
+      informative: true
+      timeout_minutes: 30
+
+  benchmark-full:
+    if: github.event_name != 'pull_request' && vars.BENCH_FULL_SHA256 != ''
+    uses: ./.github/workflows/benchmark-run.yml
+    with:
+      profile: full
+      archive_url: ${{ vars.BENCH_FULL_URL || 'https://github.com/IsraelSiq/munck-safety-system/releases/download/dataset-v1/bench-full.tar.gz' }}
+      archive_sha256: ${{ vars.BENCH_FULL_SHA256 }}
+      informative: false
+      timeout_minutes: 120
