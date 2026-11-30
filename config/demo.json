@@ -47,6 +47,7 @@
     "enabled": true,
     "host": "127.0.0.1",
     "port": 8080,
-    "db_path": "artifacts/demo/events.db"
+    "db_path": "artifacts/demo/events.db",
+    "allow_operation_toggle": true
   }
 }
