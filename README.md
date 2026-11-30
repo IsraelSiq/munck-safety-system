@@ -32,11 +32,10 @@ O sistema avalia **polígonos estáticos independentes** por câmera. As zonas
 podem se sobrepor, como neste exemplo, mas não precisam ser concêntricas;
 um mesmo track pode disparar alertas nos dois níveis.
 
-A referência de Israel usa 16 m para atenção (N1) e 5 m das bordas do
-caminhão para perigo (N2). Na cena do benchmark, os 16 m são medidos
-a partir do centro e os 5 m a partir do contorno do chassi. Os perfis do app
-usam polígonos na imagem, não calculam distâncias em metros. Veja
-[a modelagem e seus limites](docs/MUNCK-MODEL.md).
+Na simulação aprovada por Israel, a zona de atenção (N1) é um círculo de
+16 m de raio a partir do centro do caminhão, e a zona de perigo (N2) vai
+até 5 m das bordas do chassi. O app usa polígonos na imagem e não calcula
+distâncias em metros. Veja [a modelagem e seus limites](docs/MUNCK-MODEL.md).
 
 ```
 ┌──────────────────────────────────────┐

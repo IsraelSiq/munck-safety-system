@@ -38,13 +38,15 @@ quadro: recalibre se a posição, a lente ou o recorte mudar.
 
 ## Zonas na simulação de Israel
 
-Atenção (N1): 16 m. Perigo (N2): 5 m das bordas do caminhão.
-Na cena do [benchmark sintético](BENCHMARK.md), atenção é um **raio a
-partir do centro**; perigo é uma **margem a partir do contorno
-retangular do chassi**, sem incluir os estabilizadores. O gerador projeta
-essa geometria nas imagens. Já `config/blender_4cameras.json` guarda
-polígonos normalizados por câmera; o app não calcula nem verifica
-distâncias físicas a partir desses pontos.
+O [benchmark sintético](BENCHMARK.md) usa as zonas aprovadas por Israel:
+
+- **Atenção (N1):** círculo de 16 m de raio a partir do centro do caminhão.
+- **Perigo (N2):** área até 5 m das bordas do chassi, sem incluir os
+  estabilizadores na medição.
+
+O gerador projeta essa geometria nas imagens. Já
+`config/blender_4cameras.json` guarda polígonos normalizados por câmera;
+o app não calcula nem verifica distâncias físicas a partir desses pontos.
 
 ## Calibração de zonas
 
