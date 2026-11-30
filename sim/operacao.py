@@ -768,6 +768,11 @@ def build_full_simulation(*, usar_humanos=None):
 
     t = f(t, 129)
 
+  for curve in crate.animation_data.action.fcurves:
+    if curve.data_path == "location":
+      for key in curve.keyframe_points:
+        key.interpolation = "CONSTANT"
+
   smooth_fcurves([slew_pivot, boom_pivot, cable_obj, hook_block_pivot])
 
   # 6. Duas pessoas simulando intrusão (Fora -> Atenção -> Perigo -> Fora) em loop

@@ -9,6 +9,17 @@ BLENDER = shutil.which("blender")
 REPO = Path(__file__).resolve().parents[1]
 
 
+def run_in_blender(code):
+    result = subprocess.run(
+        [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", code],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(BLENDER is None, reason="Blender não instalado")
 def test_demo_actors_share_trajectory_and_animate():
     code = dedent("""
@@ -58,11 +69,34 @@ def test_demo_actors_share_trajectory_and_animate():
         assert trajectories[0] == trajectories[1]
         assert trajectories[0][0] != trajectories[0][2]
     """)
-    result = subprocess.run(
-        [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", code],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_in_blender(code)
+
+
+@pytest.mark.skipif(BLENDER is None, reason="Blender não instalado")
+def test_crate_holds_position_between_release_and_pickup():
+    code = dedent("""
+        import sys
+        import bpy
+        sys.path.insert(0, "sim")
+        import operacao
+
+        operacao.build_full_simulation()
+        scene = bpy.context.scene
+        crate = bpy.data.objects["Carga_Caixa"]
+        hook = crate.constraints[0]
+        influences = crate.animation_data.action.fcurves.find(hook.path_from_id("influence"))
+        keys = list(influences.keyframe_points)
+        for released, picked_up in zip(keys, keys[1:]):
+            if released.co.y != 0 or picked_up.co.y != 1:
+                continue
+            scene.frame_set(int(released.co.x))
+            placed = crate.matrix_world.translation.copy()
+            for frame in range(int(released.co.x) + 1, int(picked_up.co.x)):
+                scene.frame_set(frame)
+                assert hook.influence == 0
+                assert (crate.matrix_world.translation - placed).length < 1e-6
+            scene.frame_set(int(picked_up.co.x))
+            assert hook.influence == 1
+            assert (crate.matrix_world.translation - placed).length < 1e-5
+    """)
+    run_in_blender(code)
