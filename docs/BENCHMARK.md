@@ -50,13 +50,17 @@ SHA-256 antes de executar. Use um diretório de replay por rodada.
 ```bash
 dataset=artifacts/bench-smoke
 weights=videos/yolo11n.pt
+repo="$PWD"
 .venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
   --weights "$weights" --verify-only
-.venv/bin/python -m munck_safety.bench --config "$dataset/config.json" \
-  --weights "$weights" --output artifacts/replay-smoke
+(cd "$dataset" && "$repo/.venv/bin/python" -m munck_safety.bench --config config.json \
+  --weights "$repo/$weights" --output "$repo/artifacts/replay-smoke")
 .venv/bin/python scripts/evaluate_benchmark.py --dataset "$dataset" \
   --weights "$weights" --replay artifacts/replay-smoke --output artifacts/report-smoke
 ```
+
+Como no app, os caminhos relativos dos vídeos são lidos a partir do diretório
+de trabalho. Para um dataset gerado, rode o replay na pasta do próprio dataset.
 
 O replay usa vídeo CFR, CPU, YOLO11n/ByteTrack, `imgsz=640`, confiança 0,45
 e IoU de NMS 0,50. Leia `relatorio.md`, `relatorio.json` e `graficos.svg`.
@@ -87,7 +91,7 @@ também `BENCH_SMOKE_URL` e `BENCH_FULL_URL`. O runner precisa conseguir
 baixar esses assets sem credenciais adicionais.
 
 O smoke roda de forma informativa nos PRs; o completo roda à noite ou
-manualmente. Sem o SHA de um asset, o workflow informa que não executou o
-benchmark. O CI confere o arquivo compactado, o peso e o manifesto antes do
+manualmente. Sem o SHA de um asset, o job aparece como ignorado, sem iniciar
+um runner. O CI confere o arquivo compactado, o peso e o manifesto antes do
 replay, depois publica o relatório como artefato. Não há gate de qualidade até
 a revisão de uma linha de base pelo Israel.

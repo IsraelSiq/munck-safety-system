@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   benchmark-smoke:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && vars.BENCH_SMOKE_SHA256 != ''
     uses: ./.github/workflows/benchmark-run.yml
     with:
       profile: smoke
@@ -21,7 +21,7 @@ jobs:
       timeout_minutes: 30
 
   benchmark-full:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.BENCH_FULL_SHA256 != ''
     uses: ./.github/workflows/benchmark-run.yml
     with:
       profile: full
