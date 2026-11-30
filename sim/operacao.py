@@ -299,7 +299,7 @@ def animate_person_loop(
       yaw = math.atan2(vec.y, vec.x)
 
       kf(root, "location", p0, t)
-      kf(root, "rotation_euler", yaw, t, index=2)
+      kf(root, "rotation_euler", yaw, t + 1 if i else t, index=2)
       kf(root, "location", p1, t + dur)
       kf(root, "rotation_euler", yaw, t + dur, index=2)
 
@@ -729,7 +729,7 @@ def build_full_simulation(*, usar_humanos=None):
 
     copy_loc.influence = 1.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 56))
-    kf(crate, "location", pos_left, f(t, 57))
+    kf(crate, "location", pos_left, f(t, 56))
     copy_loc.influence = 0.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 57))
 
@@ -757,7 +757,7 @@ def build_full_simulation(*, usar_humanos=None):
 
     copy_loc.influence = 1.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 121))
-    kf(crate, "location", pos_right, f(t, 122))
+    kf(crate, "location", pos_right, f(t, 121))
     copy_loc.influence = 0.0
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 122))
 
@@ -767,6 +767,11 @@ def build_full_simulation(*, usar_humanos=None):
     copy_loc.keyframe_insert(data_path="influence", frame=f(t, 128))
 
     t = f(t, 129)
+
+  for curve in crate.animation_data.action.fcurves:
+    if curve.data_path == "location":
+      for key in curve.keyframe_points:
+        key.interpolation = "CONSTANT"
 
   smooth_fcurves([slew_pivot, boom_pivot, cable_obj, hook_block_pivot])
 
