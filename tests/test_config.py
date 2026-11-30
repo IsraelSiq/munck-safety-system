@@ -37,6 +37,17 @@ class TestConfig:
         assert len(cfg.cameras) == 1
         assert len(cfg.zones) == 1
 
+    def test_detector_ignora_campo_legado_classes(self, tmp_path: Path):
+        data = self._minimal_config()
+        data["detector"] = {"classes": [1], "confidence_threshold": 0.6}
+        path = tmp_path / "cfg.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+        cfg = Config.from_file(path)
+
+        assert cfg.detector.confidence_threshold == 0.6
+        assert "classes" not in cfg.detector.model_dump()
+
     def test_zona_com_camera_inexistente_falha(self):
         data = self._minimal_config()
         data["zones"][0]["camera_id"] = "cam_inexistente"

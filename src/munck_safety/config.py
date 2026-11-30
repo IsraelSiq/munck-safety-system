@@ -57,7 +57,6 @@ class DetectorConfig(BaseModel):
     confidence_threshold: float = 0.45
     iou_threshold: float = 0.5
     device: str = "cpu"
-    classes: list[int] = Field(default_factory=lambda: [0])
 
 
 class RulesConfig(BaseModel):
