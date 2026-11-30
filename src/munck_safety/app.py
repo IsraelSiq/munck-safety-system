@@ -227,9 +227,12 @@ def main(argv=None) -> int:
                     continue
                 processed_frame = True
 
-                h = camera_healths[frame.camera_id]
-                h.last_frame_ts = frame.timestamp
-                if not getattr(cap, "finished", False):
+                if hasattr(cap, "mark_frame_consumed"):
+                    cap.mark_frame_consumed(frame.timestamp)
+                    camera_healths[frame.camera_id] = cap.health
+                else:
+                    h = camera_healths[frame.camera_id]
+                    h.last_frame_ts = frame.timestamp
                     h.online = True
 
                 # --- Detecção de pessoas ---

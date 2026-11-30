@@ -249,3 +249,30 @@ def test_loop_waits_reconnect_when_reopened_file_yields_no_frames(tmp_path, monk
     assert waits == 1
     assert transitions == [True, False]
     assert capture.health.online is False
+
+
+def test_concurrent_mark_frame_consumed_cannot_override_eof_offline():
+    import threading
+
+    for _ in range(50):
+        capture = CameraCapture(CameraConfig(camera_id="cam_race", source="video.mp4"))
+        capture._mark_online()
+        barrier = threading.Barrier(2)
+
+        def finish_eof(b=barrier, c=capture) -> None:
+            b.wait()
+            c._mark_offline(finished=True)
+
+        def consume(b=barrier, c=capture) -> None:
+            b.wait()
+            c.mark_frame_consumed(time.monotonic())
+
+        t1 = threading.Thread(target=finish_eof)
+        t2 = threading.Thread(target=consume)
+        t1.start()
+        t2.start()
+        t1.join(timeout=2)
+        t2.join(timeout=2)
+
+        assert capture.finished is True
+        assert capture.health.online is False

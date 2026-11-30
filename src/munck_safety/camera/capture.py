@@ -55,6 +55,7 @@ class CameraCapture:
         self._health = CameraHealth(
             camera_id=cfg.camera_id, online=False, last_frame_ts=0.0
         )
+        self._health_lock = threading.Lock()
         self._finished = False
 
     def start(self) -> None:
@@ -79,7 +80,15 @@ class CameraCapture:
 
     @property
     def finished(self) -> bool:
-        return self._finished
+        with self._health_lock:
+            return self._finished
+
+    def mark_frame_consumed(self, timestamp: float) -> None:
+        """Atualiza timestamp do frame e só marca online se a captura não encerrou."""
+        with self._health_lock:
+            self._health.last_frame_ts = timestamp
+            if not self._finished:
+                self._health.online = True
 
     def _run(self) -> None:
         source = self._parse_source(self.cfg.source)
@@ -104,8 +113,7 @@ class CameraCapture:
                     continue
                 if finite_file:
                     log.info("video_finished", camera_id=self.cfg.camera_id)
-                    self._finished = True
-                    self._mark_offline()
+                    self._mark_offline(finished=True)
                     return
             if not self._stop_event.is_set():
                 log.warning("stream_lost", camera_id=self.cfg.camera_id)
@@ -177,17 +185,23 @@ class CameraCapture:
         return cap
 
     def _mark_online(self) -> None:
-        was_online = self._health.online
-        self._health.online = True
-        self._health.consecutive_failures = 0
+        with self._health_lock:
+            if self._finished:
+                return
+            was_online = self._health.online
+            self._health.online = True
+            self._health.consecutive_failures = 0
         if not was_online:
             log.info("camera_online", camera_id=self.cfg.camera_id)
             if self._on_health:
                 self._on_health(self._health)
 
-    def _mark_offline(self) -> None:
-        was_online = self._health.online
-        self._health.online = False
+    def _mark_offline(self, *, finished: bool = False) -> None:
+        with self._health_lock:
+            if finished:
+                self._finished = True
+            was_online = self._health.online
+            self._health.online = False
         if was_online:
             log.error("camera_offline", camera_id=self.cfg.camera_id)
             if self._on_health:
