@@ -5,28 +5,32 @@
       "source": "videos/blender/cam_frente_esq.mp4",
       "width": 640,
       "height": 480,
-      "fps": 24
+      "fps": 24,
+      "loop": true
     },
     {
       "camera_id": "cam_frente_dir",
       "source": "videos/blender/cam_frente_dir.mp4",
       "width": 640,
       "height": 480,
-      "fps": 24
+      "fps": 24,
+      "loop": true
     },
     {
       "camera_id": "cam_tras_esq",
       "source": "videos/blender/cam_tras_esq.mp4",
       "width": 640,
       "height": 480,
-      "fps": 24
+      "fps": 24,
+      "loop": true
     },
     {
       "camera_id": "cam_tras_dir",
       "source": "videos/blender/cam_tras_dir.mp4",
       "width": 640,
       "height": 480,
-      "fps": 24
+      "fps": 24,
+      "loop": true
     }
   ],
   "zones": [
@@ -173,6 +177,7 @@
     "port": 8080,
     "retention_days": 30,
     "db_path": "artifacts/blender_4cameras/events.db",
-    "page_size": 50
+    "page_size": 50,
+    "allow_operation_toggle": true
   }
 }

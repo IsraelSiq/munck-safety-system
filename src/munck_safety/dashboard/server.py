@@ -455,6 +455,12 @@ function handleEvent(ev) {
     acknowledgedAttention = false;
     renderOperationState();
     renderAlerts();
+  } else if ((type === 'STREAM_LOST' || type === 'CAMERA_OFFLINE') && cam) {
+    const existing = document.getElementById('cam-' + cam);
+    updateCamera(cam, {
+      online: false,
+      has_frame: Boolean(existing && existing.querySelector('img')),
+    });
   }
 
   if (!alreadySeen) addLog(ts, type, msg, cam, track);
