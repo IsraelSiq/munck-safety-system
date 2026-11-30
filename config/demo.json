@@ -5,7 +5,8 @@
       "source": "videos/People-counting-compressed.mp4",
       "width": 1280,
       "height": 720,
-      "fps": 50
+      "fps": 50,
+      "loop": true
     }
   ],
   "zones": [

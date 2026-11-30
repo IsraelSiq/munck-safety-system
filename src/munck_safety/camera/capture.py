@@ -89,9 +89,11 @@ class CameraCapture:
             eof = self._capture_loop(cap, finite_file=finite_file)
             cap.release()
             if eof:
-                # Arquivo de video finito chegou ao fim: nao e perda de stream.
+                if self.cfg.loop and not self._stop_event.is_set():
+                    log.info("video_loop_restart", camera_id=self.cfg.camera_id)
+                    continue
                 log.info("video_finished", camera_id=self.cfg.camera_id)
-                self._health.online = False
+                self._mark_offline()
                 return
             if not self._stop_event.is_set():
                 log.warning("stream_lost", camera_id=self.cfg.camera_id)

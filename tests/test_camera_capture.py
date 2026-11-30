@@ -126,3 +126,61 @@ def test_finite_video_can_stop_with_a_full_queue(numbered_clip, monkeypatch):
         capture.stop()
     assert not capture._thread.is_alive()
     cap.release.assert_called_once()
+
+
+def _write_short_clip(path: Path, count: int = 5) -> None:
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 15, (64, 32))
+    assert writer.isOpened()
+    try:
+        for number in range(count):
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            for bit in range(8):
+                if number & (1 << bit):
+                    image[:, bit * 8:(bit + 1) * 8] = 255
+            writer.write(image)
+    finally:
+        writer.release()
+
+
+def test_finite_video_without_loop_notifies_offline_on_eof(tmp_path):
+    clip = tmp_path / "short.avi"
+    _write_short_clip(clip, count=4)
+    transitions: list[bool] = []
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_eof", source=str(clip), loop=False),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+    capture.start()
+    try:
+        frames = []
+        while (frame := capture.get_frame(timeout=0.5)) is not None:
+            frames.append(frame_number(frame.image))
+        capture._thread.join(timeout=2)
+    finally:
+        capture.stop()
+
+    assert frames == [0, 1, 2, 3]
+    assert transitions == [True, False]
+    assert capture.health.online is False
+
+
+def test_finite_video_with_loop_restarts_from_first_frame(tmp_path):
+    clip = tmp_path / "loop.avi"
+    _write_short_clip(clip, count=4)
+    transitions: list[bool] = []
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_loop", source=str(clip), loop=True),
+        on_health_change=lambda h: transitions.append(h.online),
+    )
+    capture.start()
+    try:
+        seen: list[int] = []
+        while len(seen) < 9:
+            frame = capture.get_frame(timeout=2.0)
+            assert frame is not None
+            seen.append(frame_number(frame.image))
+    finally:
+        capture.stop()
+
+    assert seen == [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    assert transitions == [True]
