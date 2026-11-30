@@ -1,0 +1,67 @@
+name: Replay e relatório do benchmark
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      archive_url:
+        type: string
+        required: true
+      archive_sha256:
+        type: string
+        required: true
+      informative:
+        type: boolean
+        required: true
+      timeout_minutes:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    continue-on-error: ${{ inputs.informative }}
+    env:
+      ARCHIVE_URL: ${{ inputs.archive_url }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5ccaea48c9e9e46f990 # v8.3.2
+        with:
+          version: '0.13.10'
+          enable-cache: true
+      - name: Baixar e verificar dataset e peso
+        run: |
+          cd "$RUNNER_TEMP"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' --url "$ARCHIVE_URL" -o benchmark.tar.gz
+          printf '%s  %s\n' "$ARCHIVE_SHA256" benchmark.tar.gz | sha256sum -c
+          mkdir dataset
+          python -c 'import tarfile; tarfile.open("benchmark.tar.gz").extractall("dataset", filter="data")'
+          read -r checksum url _ < <(sed -n '2p' "$GITHUB_WORKSPACE/scripts/demo-assets.txt")
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' "$url" -o yolo11n.pt
+          printf '%s  %s\n' "$checksum" yolo11n.pt | sha256sum -c
+          python "$GITHUB_WORKSPACE/scripts/evaluate_benchmark.py" --dataset dataset --weights yolo11n.pt --verify-only
+      - name: Instalar dependências fixadas
+        run: uv sync --locked --python 3.12
+      - name: Replay e métricas
+        working-directory: ${{ runner.temp }}/dataset
+        run: |
+          "$GITHUB_WORKSPACE/.venv/bin/python" -m munck_safety.bench --config config.json --weights "$RUNNER_TEMP/yolo11n.pt" --output "$RUNNER_TEMP/replay"
+          "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/scripts/evaluate_benchmark.py" --dataset . --weights "$RUNNER_TEMP/yolo11n.pt" --replay "$RUNNER_TEMP/replay" --output "$RUNNER_TEMP/relatorio"
+          sed '/^!\[/d' "$RUNNER_TEMP/relatorio/relatorio.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-${{ inputs.profile }}
+          path: ${{ runner.temp }}/relatorio/
