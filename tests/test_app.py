@@ -15,7 +15,7 @@ from munck_safety.camera import CameraCapture
 from munck_safety.camera.capture import Frame
 from munck_safety.config import CameraConfig, Config
 from munck_safety.detector import PersonDetector
-from munck_safety.models import EventKind, HealthStatus, SafetyEvent
+from munck_safety.models import CameraHealth, EventKind, HealthStatus, SafetyEvent
 from munck_safety.utils import HealthMonitor
 
 
@@ -682,6 +682,78 @@ def test_main_keeps_camera_offline_after_eof_when_draining_queued_frames(
     assert drained_frames == 3
     assert events.count(EventKind.STREAM_LOST) == 1
     assert observed_healths["camera_healths"]["cam_0"].online is False
+
+
+def test_slow_multicamera_round_robin_does_not_emit_false_camera_offline(
+    poc_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Câmeras que acabaram de concluir um frame no ciclo não devem emitir CAMERA_OFFLINE."""
+    cfg = poc_config
+    cfg.cameras = [
+        CameraConfig(camera_id=f"cam_{i}", source=f"cam_{i}.mp4") for i in range(4)
+    ]
+    cfg.health.camera_timeout_s = 0.25
+    cfg.health.heartbeat_interval_s = 0.0
+
+    handlers: dict[int, object] = {}
+    events: list[EventKind] = []
+    cycles = {"count": 0}
+
+    class FakeCapture:
+        def __init__(self, cam_cfg: CameraConfig, on_health_change, frame_ready=None) -> None:
+            self.cfg = cam_cfg
+            self.health = CameraHealth(
+                camera_id=cam_cfg.camera_id,
+                online=True,
+                last_frame_ts=time.monotonic(),
+                online_since=time.monotonic(),
+            )
+            self._served = 0
+
+        def start(self) -> None: ...
+        def stop(self) -> None: ...
+
+        def mark_frame_consumed(self, timestamp: float) -> None:
+            self.health.last_frame_ts = max(self.health.last_frame_ts, timestamp, time.monotonic())
+            self.health.online = True
+
+        def get_frame(self, timeout: float):
+            if self._served >= 1:
+                cycles["count"] += 1
+                if cycles["count"] >= 4:
+                    handlers[app.signal.SIGINT](app.signal.SIGINT, None)
+                return None
+            self._served += 1
+            return Frame(self.cfg.camera_id, np.zeros((32, 32, 3), np.uint8), time.monotonic())
+
+    def slow_detect(frame, camera_id):
+        # 4 * 0.09s = 0.36s > camera_timeout_s (0.25s)
+        time.sleep(0.09)
+        return []
+
+    monkeypatch.setattr(
+        app.Config, "from_file", classmethod(lambda cls, _: cfg), raising=True
+    )
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "DashboardServer", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(
+        app,
+        "AlarmManager",
+        lambda *args, **kwargs: SimpleNamespace(
+            handle=lambda ev: (events.append(ev.kind), len(events))[1],
+            purge_older_than=lambda cutoff_ts: None,
+        ),
+    )
+    monkeypatch.setattr(
+        app, "PersonDetector", lambda **kwargs: Mock(available=True, detect=slow_detect)
+    )
+    monkeypatch.setattr(app, "PPEMonitor", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(app, "CameraCapture", FakeCapture)
+    monkeypatch.setattr(app.signal, "signal", lambda sig, h: handlers.update({sig: h}))
+
+    assert app.main(["--config", "unused.json"]) == 0
+    assert EventKind.CAMERA_OFFLINE not in events
 
 
 def _scalar(value: float) -> SimpleNamespace:

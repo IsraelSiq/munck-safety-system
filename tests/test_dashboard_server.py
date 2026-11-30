@@ -808,6 +808,11 @@ def test_dashboard_dom_state_transitions():
 
     assert "SSE desconectado" in r["sseDisconnected"]["connText"]
     assert r["sseDisconnected"]["sseShow"] is True
+    assert "offline" in r["sseDisconnected"]["cardClass"]
+    assert "healthy" not in r["sseDisconnected"]["cardClass"]
+    assert r["sseDisconnected"]["cardPill"] == "Sem conexão"
+    assert "ao vivo" not in r["sseDisconnected"]["cardStatus"]
+    assert r["sseDisconnected"]["cardOverlayShow"] is True
 
     assert "show" not in r["replayIgnoredForLiveState"]["bannerClass"]
     assert "Operação inativa" in r["replayIgnoredForLiveState"]["opBadge"]
@@ -924,3 +929,34 @@ def test_camera_status_marks_stale_published_frame_offline_even_when_capture_is_
         assert data["camera_status"]["cam_stalled"] == {"online": True, "has_frame": True}
     finally:
         server.stop()
+
+
+def test_camera_status_avoids_startup_offline_blip_before_first_published_frame(tmp_path):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+    cfg = DashboardConfig(host="127.0.0.1", port=_free_port())
+    now = time.monotonic()
+    health = CameraHealth(
+        camera_id="cam_warmup",
+        online=True,
+        last_frame_ts=now - 8.0,
+        online_since=now - 8.0,
+    )
+    server = DashboardServer(
+        store,
+        cfg,
+        str(tmp_path),
+        camera_healths={"cam_warmup": health},
+        health_cfg=HealthConfig(camera_timeout_s=5.0),
+    )
+    server.start()
+    try:
+        with _get(cfg, "/api/summary") as resp:
+            data = json.loads(resp.read())
+        assert data["cameras_online"] == 1
+        assert data["camera_status"]["cam_warmup"] == {"online": True, "has_frame": False}
+    finally:
+        server.stop()
+
+
+def test_dashboard_http_server_has_enlarged_request_queue():
+    assert dashboard_server._DashboardHTTPServer.request_queue_size >= 64
