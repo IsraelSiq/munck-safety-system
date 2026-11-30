@@ -143,6 +143,8 @@ class CameraCapture:
             with self._health_lock:
                 self._health.consecutive_failures = 0
                 self._health.last_frame_ts = now
+                if not self._finished:
+                    self._health.online = True
             f = Frame(camera_id=self.cfg.camera_id, image=frame, timestamp=now)
             if finite_file:
                 while not self._stop_event.is_set():
