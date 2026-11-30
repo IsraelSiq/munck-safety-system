@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sqlite3
 import sys
 import time
+from contextlib import suppress
+from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 
-from munck_safety.alarm import AlarmManager
+from munck_safety.alarm import AlarmManager, prepare_evidence_dir
 from munck_safety.camera import CameraCapture
 from munck_safety.config import CameraConfig, Config
 from munck_safety.dashboard import DashboardServer, EventStore
@@ -31,6 +35,7 @@ log = get_logger(__name__)
 
 _EVENT_DB_FILENAME = "events.db"
 _EMPTY_EVIDENCE_DIR_ERROR = "--evidence-dir não pode ser vazio."
+_IDLE_WAIT_TIMEOUT_S = 0.25
 
 
 def _normalize_evidence_dir(value: str) -> str:
@@ -85,26 +90,33 @@ def main(argv=None) -> int:
              ppe_zones=len(cfg.ppe_zones))
 
     # --- Persistência e Dashboard ---
+    # A pasta é validada (sem link, 0700) antes de o SQLite abrir qualquer arquivo nela.
+    artifacts, _ = prepare_evidence_dir(cfg.alarm.artifacts_dir)
+    cfg.alarm.artifacts_dir = str(artifacts)
     store = EventStore(cfg.dashboard.db_path, cfg.dashboard.retention_days)
-    store.purge_old()
+
+    camera_healths = {
+        cam.camera_id: CameraHealth(camera_id=cam.camera_id, online=False, last_frame_ts=0.0)
+        for cam in cfg.cameras
+    }
+    # Purge antes do listener: conteúdo vencido nunca chega a ser servido.
+    alarm = AlarmManager(cfg.alarm, store=store)
+    _purge_expired(store, alarm, cfg.dashboard.retention_days)
 
     dashboard: DashboardServer | None = None
     if cfg.dashboard.enabled:
-        dashboard = DashboardServer(store, cfg.dashboard, cfg.alarm.artifacts_dir)
+        dashboard = DashboardServer(
+            store, cfg.dashboard, cfg.alarm.artifacts_dir,
+            camera_healths=camera_healths, health_cfg=cfg.health,
+        )
         dashboard.start()
 
-    # --- Alarme (agora com store) ---
-    alarm = AlarmManager(cfg.alarm, store=store)
-
-    # Wrapa handle do alarme para também emitir evento SSE ao dashboard
-    _original_handle = alarm.handle
-
     def _alarm_handle_with_sse(event: SafetyEvent) -> None:
-        _original_handle(event)
+        event_id = alarm.handle(event)
         if dashboard is not None:
-            try:
-                from datetime import datetime, timezone
+            with suppress(Exception):
                 dashboard.push_event({
+                    "id": event_id,
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                     "kind": event.kind.value,
                     "severity": event.severity.value,
@@ -113,14 +125,11 @@ def main(argv=None) -> int:
                     "zone_id": event.zone_id,
                     "message": event.message,
                 })
-            except Exception:
-                pass
 
-    alarm.handle = _alarm_handle_with_sse
-    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=alarm.handle)
+    health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
 
     # --- Motor de regras de intrusão ---
-    engine = RulesEngine(cfg.rules, cfg.zones, on_event=alarm.handle)
+    engine = RulesEngine(cfg.rules, cfg.zones, on_event=_alarm_handle_with_sse)
     engine.operation_active = args.operation_active
 
     # --- Detector de pessoas ---
@@ -131,7 +140,7 @@ def main(argv=None) -> int:
         device=cfg.detector.device,
     )
     if not detector.available:
-        alarm.handle(SafetyEvent(
+        _alarm_handle_with_sse(SafetyEvent(
             kind=EventKind.MODEL_UNAVAILABLE, severity=Severity.CRITICAL,
             camera_id=None, track_id=None, zone_id=None,
             message="Modelo de pessoas nao carregado na inicializacao.",
@@ -145,15 +154,15 @@ def main(argv=None) -> int:
     ) if cfg.ppe_detector.enabled else None
 
     # --- Monitor de EPI ---
-    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=alarm.handle)
+    ppe_monitor = PPEMonitor(cfg.ppe_zones, on_event=_alarm_handle_with_sse)
 
     # --- Câmeras ---
-    camera_healths: dict[str, CameraHealth] = {}
+    frame_ready = Event()
 
     def on_health(h: CameraHealth) -> None:
         camera_healths[h.camera_id] = h
         if not h.online:
-            alarm.handle(SafetyEvent(
+            _alarm_handle_with_sse(SafetyEvent(
                 kind=EventKind.STREAM_LOST, severity=Severity.WARNING,
                 camera_id=h.camera_id, track_id=None, zone_id=None,
                 message=f"Stream da camera {h.camera_id} perdido.",
@@ -161,15 +170,13 @@ def main(argv=None) -> int:
 
     captures: list[CameraCapture] = []
     for cam_cfg in cfg.cameras:
-        h = CameraHealth(camera_id=cam_cfg.camera_id, online=False, last_frame_ts=0.0)
-        camera_healths[cam_cfg.camera_id] = h
-        cap = CameraCapture(cam_cfg, on_health_change=on_health)
+        cap = CameraCapture(cam_cfg, on_health_change=on_health, frame_ready=frame_ready)
         captures.append(cap)
 
     for cap in captures:
         cap.start()
 
-    alarm.handle(SafetyEvent(
+    _alarm_handle_with_sse(SafetyEvent(
         kind=EventKind.SYSTEM_READY, severity=Severity.INFO,
         camera_id=None, track_id=None, zone_id=None,
         message="Sistema inicializado e monitorando.",
@@ -185,9 +192,9 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    last_health_tick = 0.0
+    last_health_tick = time.monotonic()
     last_purge_ts = time.monotonic()
-    PURGE_INTERVAL_S = 3600.0  # purge de eventos antigos a cada hora
+    PURGE_INTERVAL_S = 3600.0  # purge de evidências antigas a cada hora
 
     # Mapa de zonas por câmera para o EPI monitor
     cam_to_zones: dict[str, list[str]] = {}
@@ -196,10 +203,14 @@ def main(argv=None) -> int:
 
     try:
         while _running:
+            frame_ready.clear()
+            processed_frame = False
+            inference_failed = False
             for cap in captures:
-                frame = cap.get_frame(timeout=0.1)
+                frame = cap.get_frame(timeout=0)
                 if frame is None:
                     continue
+                processed_frame = True
 
                 h = camera_healths[frame.camera_id]
                 h.last_frame_ts = frame.timestamp
@@ -209,9 +220,15 @@ def main(argv=None) -> int:
                 detections = detector.detect(frame.image, frame.camera_id)
 
                 # --- Motor de intrusão ---
-                occupancy = engine.process(
-                    detections, frame.camera_id, frame=frame.image
-                )
+                # Falha de inferência não é cena vazia: não conta para a
+                # histerese de saída nem encerra intrusões ativas.
+                if detections is None:
+                    inference_failed = True
+                    detections, occupancy = [], {}
+                else:
+                    occupancy = engine.process(
+                        detections, frame.camera_id, frame=frame.image
+                    )
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
                 if dashboard:
@@ -234,9 +251,13 @@ def main(argv=None) -> int:
 
             now = time.monotonic()
 
-            # Health tick
-            if now - last_health_tick >= cfg.health.heartbeat_interval_s:
+            # Health tick periódico, e imediato em falha de inferência (que pode
+            # se recuperar antes do próximo intervalo sem ter sido reportada)
+            # sem adiar o próximo tick periódico.
+            health_due = now - last_health_tick >= cfg.health.heartbeat_interval_s
+            if health_due:
                 last_health_tick = now
+            if health_due or inference_failed:
                 health_monitor.tick(
                     list(camera_healths.values()),
                     model_available=detector.available,
@@ -246,7 +267,10 @@ def main(argv=None) -> int:
             # Purge periódico
             if now - last_purge_ts >= PURGE_INTERVAL_S:
                 last_purge_ts = now
-                store.purge_old()
+                _purge_expired(store, alarm, cfg.dashboard.retention_days)
+
+            if not processed_frame:
+                frame_ready.wait(timeout=_IDLE_WAIT_TIMEOUT_S)
 
     finally:
         log.info("shutting_down")
@@ -254,6 +278,7 @@ def main(argv=None) -> int:
             cap.stop()
         if dashboard:
             dashboard.stop()
+        store.close()
         if args.show_preview:
             try:
                 import cv2  # type: ignore[import-untyped]
@@ -263,6 +288,15 @@ def main(argv=None) -> int:
 
     log.info("system_stopped")
     return 0
+
+
+def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) -> None:
+    """Aplica a mesma retenção ao SQLite, aos snapshots e ao JSONL."""
+    try:
+        store.purge_old()
+    except sqlite3.Error as exc:
+        log.warning("event_purge_failed", error=type(exc).__name__)
+    alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
 def _push_frame_to_dashboard(dashboard, image, camera_id: str, detections: list, cfg: Config) -> None:

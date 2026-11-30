@@ -1,0 +1,128 @@
+import time
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from munck_safety.camera import CameraCapture
+from munck_safety.config import CameraConfig
+from munck_safety.models import EventKind
+from munck_safety.rules import RulesEngine
+from tests.conftest import make_detection
+
+FRAME_COUNT = 225
+
+
+def write_numbered_clip(path: Path) -> None:
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 15, (64, 32))
+    assert writer.isOpened()
+    try:
+        for number in range(FRAME_COUNT):
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            for bit in range(8):
+                if number & (1 << bit):
+                    image[:, bit * 8:(bit + 1) * 8] = 255
+            writer.write(image)
+    finally:
+        writer.release()
+
+
+def frame_number(image: np.ndarray) -> int:
+    return sum(1 << bit for bit in range(8) if image[16, bit * 8 + 4, 0] > 127)
+
+
+@pytest.fixture
+def numbered_clip(tmp_path):
+    path = tmp_path / "numbered.avi"
+    write_numbered_clip(path)
+    return path
+
+
+@pytest.fixture
+def slow_frames(numbered_clip):
+    capture = CameraCapture(CameraConfig(camera_id="cam_a", source=str(numbered_clip)))
+    capture.start()
+
+    def consume():
+        while (frame := capture.get_frame(timeout=0.5)) is not None:
+            yield frame
+            time.sleep(0.01)
+        capture._thread.join(timeout=1)
+        assert not capture._thread.is_alive()
+
+    try:
+        yield consume()
+    finally:
+        capture.stop()
+
+
+def test_finite_video_delivers_every_frame_in_order(slow_frames):
+    numbers = [frame_number(frame.image) for frame in slow_frames]
+    assert numbers == list(range(FRAME_COUNT)), f"Delivered {len(numbers)}/{FRAME_COUNT}: {numbers}"
+
+
+def test_finite_video_preserves_intrusion_entry_and_exit(slow_frames, rules_cfg, zone_cfg):
+    events = []
+    engine = RulesEngine(rules_cfg, [zone_cfg], on_event=events.append)
+    engine.operation_active = True
+
+    for frame in slow_frames:
+        inside = 30 <= frame_number(frame.image) < 60
+        detections = [make_detection(foot_x=0.5 if inside else 0.05)]
+        engine.process(detections, frame.camera_id, frame=frame.image)
+
+    transitions = [
+        event.kind for event in events
+        if event.kind in (EventKind.INTRUSION_START, EventKind.INTRUSION_END)
+    ]
+    assert transitions == [EventKind.INTRUSION_START, EventKind.INTRUSION_END]
+
+
+@pytest.mark.parametrize("source", ["0", "rtsp://camera.example/video"])
+def test_live_source_drops_oldest_frames_without_waiting(source, monkeypatch):
+    frames = [np.full((1, 1, 3), index, dtype=np.uint8) for index in range(5)]
+    cap = Mock()
+    cap.read.side_effect = [(True, frame) for frame in frames] + [(False, None)]
+    cap.get.return_value = 0
+    capture = CameraCapture(CameraConfig(camera_id="cam_a", source=source, max_failures=1),
+                            max_queue=2)
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+    monkeypatch.setattr(capture, "_wait_reconnect", capture._stop_event.set)
+
+    capture.start()
+    try:
+        capture._thread.join(timeout=1)
+        assert not capture._thread.is_alive()
+        latest = [capture.get_frame(timeout=0), capture.get_frame(timeout=0)]
+        assert [int(frame.image[0, 0, 0]) for frame in latest] == [3, 4]
+        assert capture.get_frame(timeout=0) is None
+        cap.release.assert_called_once()
+    finally:
+        capture.stop()
+
+
+def test_finite_video_can_stop_with_a_full_queue(numbered_clip, monkeypatch):
+    third_read = Event()
+    opened = cv2.VideoCapture(str(numbered_clip))
+    cap = Mock(wraps=opened)
+
+    def read():
+        if cap.read.call_count == 3:
+            third_read.set()
+        return opened.read()
+
+    cap.read.side_effect = read
+    capture = CameraCapture(CameraConfig(camera_id="cam_a", source=str(numbered_clip)),
+                            max_queue=2)
+    monkeypatch.setattr(capture, "_open", Mock(return_value=cap))
+
+    capture.start()
+    try:
+        assert third_read.wait(timeout=1)
+    finally:
+        capture.stop()
+    assert not capture._thread.is_alive()
+    cap.release.assert_called_once()

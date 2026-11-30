@@ -7,7 +7,6 @@ Nunca toma decisões de segurança.
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 import numpy as np
 
@@ -39,13 +38,19 @@ class PersonDetector:
         self._cls = person_class_id
         self._model_path = model_path
         self._model = self._load_model(model_path)
-        self._models: dict[str, object] = {}
+        self._models: dict[str, object | None] = {}
+        self._failing_cameras: set[str] = set()
 
     @property
     def available(self) -> bool:
-        return self._model is not None
+        """Modelo carregado, modelos por câmera disponíveis e última inferência bem-sucedida."""
+        return (
+            self._model is not None
+            and all(model is not None for model in self._models.values())
+            and not self._failing_cameras
+        )
 
-    def _model_for(self, camera_id: str) -> Optional[object]:
+    def _model_for(self, camera_id: str) -> object | None:
         """Retorna a instância dedicada do modelo para a câmera."""
         if self._model is None:
             return None
@@ -53,27 +58,33 @@ class PersonDetector:
             if not self._models:
                 self._models[camera_id] = self._model
             else:
-                self._models[camera_id] = (
-                    self._load_model(self._model_path) or self._model
-                )
+                model = self._load_model(self._model_path)
+                self._models[camera_id] = model
+                if model is None:
+                    log.error("model_unavailable", camera_id=camera_id)
         return self._models[camera_id]
 
-    def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection]:
+    def detect(self, frame: np.ndarray, camera_id: str) -> list[Detection] | None:
         """
         Executa inferência + tracking num frame BGR.
 
-        Retorna lista de Detection (pode ser vazia).
-        Nunca lança exceção — falhas são logadas e retornam lista vazia.
+        Retorna lista de Detection (vazia = cena sem pessoas) ou None quando
+        a inferência não pôde ser feita, que não deve ser tratado como cena vazia.
+        Nunca lança exceção — falhas são logadas e marcam o detector indisponível.
         """
         model = self._model_for(camera_id)
         if model is None:
-            log.error("model_unavailable", camera_id=camera_id)
-            return []
+            if self._model is None:
+                log.error("model_unavailable", camera_id=camera_id)
+            return None
         try:
-            return self._run(model, frame, camera_id)
+            detections = self._run(model, frame, camera_id)
         except Exception as exc:
             log.exception("detection_error", camera_id=camera_id, error=str(exc))
-            return []
+            self._failing_cameras.add(camera_id)
+            return None
+        self._failing_cameras.discard(camera_id)
+        return detections
 
     def _run(self, model, frame: np.ndarray, camera_id: str) -> list[Detection]:
         h, w = frame.shape[:2]
@@ -85,6 +96,7 @@ class PersonDetector:
             iou=self._iou,
             classes=[self._cls],
             device=self._device,
+            tracker="bytetrack.yaml",
             persist=True,
             verbose=False,
         )
@@ -111,7 +123,7 @@ class PersonDetector:
                 ))
         return detections
 
-    def _load_model(self, model_path: str) -> Optional[object]:
+    def _load_model(self, model_path: str) -> object | None:
         try:
             from ultralytics import YOLO  # type: ignore[import-untyped]
             model = YOLO(model_path)

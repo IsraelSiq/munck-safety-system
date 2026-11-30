@@ -6,7 +6,9 @@ Uso:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -99,11 +101,35 @@ class PPEDetectorConfig(BaseModel):
 
 class DashboardConfig(BaseModel):
     enabled: bool = True
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8080
-    retention_days: int = 30                  # retenção de eventos no banco
+    retention_days: int = Field(30, ge=1)     # retenção de eventos, snapshots e JSONL
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
+
+    @model_validator(mode="after")
+    def _loopback_only(self) -> DashboardConfig:
+        # O dashboard não tem autenticação nem TLS: ativo, só pode escutar em loopback.
+        if self.enabled and not _is_loopback(self.host):
+            raise ValueError(
+                f"dashboard.host '{self.host}' não é loopback. O dashboard não tem "
+                "autenticação nem TLS; use 127.0.0.1 ou localhost."
+            )
+        return self
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.IPv4Address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _duplicates(ids: list[str]) -> list[str]:
+    return [i for i, n in Counter(ids).items() if n > 1]
+
 
 class Config(BaseModel):
     cameras: list[CameraConfig]
@@ -116,6 +142,24 @@ class Config(BaseModel):
     ppe_zones: list[PPEZoneConfig] = Field(default_factory=list)
     ppe_detector: PPEDetectorConfig = Field(default_factory=PPEDetectorConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+
+    @model_validator(mode="after")
+    def _validate_unique_ids(self) -> Config:
+        dup_cameras = _duplicates([c.camera_id for c in self.cameras])
+        if dup_cameras:
+            raise ValueError(
+                f"camera_id repetido em 'cameras': {', '.join(dup_cameras)}. "
+                "Cada camera precisa de um camera_id unico."
+            )
+
+        dup_zones = _duplicates([z.zone_id for z in self.zones])
+        if dup_zones:
+            raise ValueError(
+                f"zone_id repetido em 'zones': {', '.join(dup_zones)}. "
+                "Cada zona precisa de um zone_id unico, mesmo em cameras "
+                "diferentes; use 'label' para repetir o nome exibido."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_zone_cameras(self) -> "Config":

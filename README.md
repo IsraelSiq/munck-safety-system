@@ -1,69 +1,200 @@
-# 🏗️ MUNCK Safety System — v0.2.0
+# 🏗️ MUNCK Safety System
 
-> Sistema auxiliar de sinalização para operações com caminhão Munck: detecção de pessoas, dois níveis de alerta e dashboard local em tempo real.
+> **POC de demonstração local para monitoramento de zonas de risco em operações com Caminhão Munck**
+> Dois níveis de alerta | YOLO11n + ByteTrack | Dashboard local em tempo real | Demo com 4 câmeras simuladas (Blender)
 
-**Prova de conceito:** o sistema não controla nem interrompe a máquina, não é certificado e não substitui isolamento de área ou outros controles de segurança. O uso em campo, o desempenho no Jetson Orin Nano e a detecção de EPI com um modelo adequado ainda precisam de validação.
+**Esta é uma prova de conceito para demonstração local.** Não é um sistema pronto
+para campo, não tem validação operacional nem certificação de segurança e não
+deve ser usado como proteção de pessoas.
 
-## 🏃 Início rápido
+## 📊 Status Atual
 
-Na raiz do repositório, com Python 3.10 ou superior em um ambiente virtual:
+| Componente | Status | Detalhes |
+|-----------|--------|----------|
+| **Detecção de pessoas** | ✅ IMPLEMENTADO | YOLO11n + ByteTrack, confirmação temporal + histerese |
+| **Dois níveis de alerta** | ✅ IMPLEMENTADO | ATTENTION (N1) + CRITICAL (N2) |
+| **Dashboard** | ✅ IMPLEMENTADO | MJPEG, SSE, SQLite; escuta só em loopback |
+| **Retenção de evidências** | ✅ IMPLEMENTADO | Eventos, snapshots e JSONL descartados após `retention_days` |
+| **Demo com 4 câmeras** | ✅ DISPONÍVEL | `config/blender_4cameras.json` com vídeos do Blender fora do Git |
+| **EPI (PPE)** | 🧪 EXPERIMENTAL | Código presente; desabilitado por padrão, sem modelo no repositório |
+| **Jetson Orin Nano** | 📋 PRÓXIMO | TensorRT, aguardando hardware |
+| **CI** | ✅ ATIVO | GitHub Actions: pytest com cobertura mínima de 81%, pip-audit |
 
-```bash
-python -m pip install -e .
-python -m munck_safety.app --config config/poc-single-camera.json --operation-active
+## 🎯 Arquitetura de Zonas
+
+O sistema avalia **polígonos estáticos independentes** por câmera. As zonas
+podem se sobrepor, como neste exemplo, mas não precisam ser concêntricas;
+um mesmo track pode disparar alertas nos dois níveis.
+
+```
+┌──────────────────────────────────────┐
+│   ZONA N1 — ATENÇÃO (level: attention)│  → ATTENTION_START + som se disponível
+│   ┌──────────────────────────┐       │  → registro em log
+│   │  ZONA N2 — PERIGO        │       │
+│   │  (level: critical)       │       │  → INTRUSION_START + som
+│   │                          │       │  → snapshot (se ativo) + registro crítico
+│   └──────────────────────────┘       │
+└──────────────────────────────────────┘
 ```
 
-A POC usa a webcam `"0"`, uma zona crítica de exemplo e o dashboard em [127.0.0.1:8080](http://127.0.0.1:8080). Calibre a zona antes de testar. O detector usa pesos YOLO11n em CPU por padrão (o Ultralytics pode baixar os pesos se não estiverem disponíveis localmente) e o rastreador padrão da versão instalada do Ultralytics.
+O código atual não calcula raio nem ângulo da lança. O centro inferior da
+caixa da pessoa precisa estar estritamente dentro do polígono; a borda não
+conta. Por padrão são 3 quadros processados para confirmar a entrada, 5 sem
+o track na zona para confirmar a saída e 10 s de cooldown por zona e track.
 
-| Opção de `munck-safety` / `python -m munck_safety.app` | Efeito |
+## 🏃 Quick Start
+
+### 1. Demo local travada (1 câmera simulada, CPU)
+
+Em Linux x86_64 com Python 3.12 e [uv 0.13.10](https://docs.astral.sh/uv/getting-started/installation/):
+
+```bash
+bash scripts/setup_demo.sh
+SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/demo.json --operation-active
+```
+
+`scripts/setup_demo.sh` cria a `.venv` a partir de `uv.lock` (`uv sync --locked`),
+roda `pip check` e baixa o peso `yolo11n.pt` e um clipe de amostra para `videos/`,
+conferindo o SHA-256 de cada arquivo contra `scripts/demo-assets.txt`. Detalhes em
+[docs/INSTALL-DEMO.md](docs/INSTALL-DEMO.md).
+
+### 2. Demo com 4 câmeras (vídeos do Blender)
+
+Os quatro MP4 do Blender **não estão no Git**. Coloque-os em `videos/blender/`
+com os nomes do manifesto e confira os checksums:
+
+```bash
+bash scripts/setup_demo.sh   # instala a .venv e baixa os ativos da demo de uma câmera
+sha256sum --check scripts/blender-4cameras-checksums.txt
+SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/blender_4cameras.json --operation-active
+```
+
+O manifesto `scripts/blender-4cameras-checksums.txt` lista `cam_frente_esq.mp4`,
+`cam_frente_dir.mp4`, `cam_tras_esq.mp4` e `cam_tras_dir.mp4`. A configuração
+tem uma zona N1 e uma N2 por câmera, snapshots ligados, EPI desligado e grava
+evidências em `artifacts/blender_4cameras/`. Os vídeos são lidos uma vez,
+em ordem por câmera, sem sincronização nem repetição. O app continua ativo
+ao fim dos arquivos; encerre com Ctrl+C.
+
+### 3. Câmera real com dois níveis (1 câmera)
+
+```bash
+.venv/bin/munck-safety --config config/1camera_two_zones.json --operation-active
+```
+
+### 4. Dashboard
+
+```
+http://127.0.0.1:8080
+```
+
+### Opções do app
+
+Use `munck-safety` ou `python -m munck_safety.app` no ambiente instalado.
+
+| Opção | Efeito |
 |---|---|
 | `--config ARQUIVO` | Carrega o JSON; padrão: `config/example.json`. |
-| `--source FONTE` | Troca a fonte da **primeira** câmera: índice, arquivo ou URL RTSP. |
-| `--operation-active` | Habilita as regras de zona na inicialização. Sem a opção, a captura e os eventos de saúde continuam, mas não há alertas de zona nem avaliação de EPI na zona. |
-| `--evidence-dir PASTA` | Reúne `events.jsonl`, snapshots e `events.db` na pasta indicada; espaços nas pontas são removidos e valor vazio é rejeitado. |
-| `--show-preview` | Abre janelas OpenCV com detecções e zonas; exige OpenCV com suporte a GUI (não apenas a variante headless) e sessão gráfica. O dashboard não exige GUI no servidor. |
+| `--source FONTE` | Troca a fonte da primeira câmera: índice, arquivo ou URL RTSP. |
+| `--operation-active` | Habilita as regras de zona na inicialização. Sem a opção, captura e saúde continuam, mas não há alertas de zona nem avaliação de EPI na zona. |
+| `--evidence-dir PASTA` | Redireciona JSONL, snapshots e SQLite (`events.db`); remove espaços nas extremidades e rejeita valor vazio. |
+| `--show-preview` | Mostra detecções e zonas em uma janela OpenCV; requer o ambiente separado com GUI. |
 
-O processo não termina automaticamente ao fim de um vídeo. Confirme os resultados e encerre com `Ctrl+C`. Veja o [roteiro completo da POC](docs/POC-v0.1.md).
+## 🔒 Dashboard só em loopback
 
-## 🎯 Zonas e níveis de alerta
+O dashboard não tem autenticação nem TLS. Com `dashboard.enabled` verdadeiro,
+`dashboard.host` precisa ser `127.0.0.1`, outro endereço IPv4 de loopback ou
+`localhost`; qualquer outro valor (por exemplo `0.0.0.0`) é recusado ao carregar
+a configuração. Não exponha a porta por proxy ou túnel.
 
-Cada zona é um polígono estático no quadro de uma câmera, com pelo menos três pontos `{"x": ..., "y": ...}` normalizados entre 0 e 1. O centro inferior da caixa da pessoa deve estar **dentro** do polígono; a borda não conta. As zonas são independentes: não precisam ser concêntricas e uma pessoa pode disparar os dois níveis quando os polígonos se sobrepõem.
+Endpoints: `/`, `/api/events`, `/api/summary`, `/api/export.csv`,
+`/snapshots/<arquivo>`, `/camera/<id>/stream` (MJPEG) e `/events/stream` (SSE).
+`/snapshots/` serve apenas JPEGs da pasta `snapshots/` que estão registrados em
+um evento.
 
-| Nível da zona | Entrada / saída | Som na entrada | Snapshot na entrada |
-|---|---|---|---|
-| `attention` | `ATTENTION_START` (WARNING) / `ATTENTION_END` (INFO) | Um tom de 600 Hz com winsound, campainha do terminal com pygame, ou silêncio sem esses backends | Não |
-| `critical` (padrão) | `INTRUSION_START` (CRITICAL) / `INTRUSION_END` (INFO) | Arquivo configurado com pygame (ou campainha do terminal sem arquivo válido); três tons de 1000 Hz com winsound; campainha no último fallback | Sim, se habilitado e houver frame |
+## 🗂️ Evidências e retenção
 
-A confirmação e a saída usam quadros **processados** consecutivos (padrão: 3 dentro e 5 sem o track na zona); o cooldown de 10 s por zona e track limita novas entradas. Eventos de ambos os níveis são registrados no JSONL e no SQLite. Não há cálculo automático de raio, ângulo da lança ou zona dinâmica.
+- `alarm.artifacts_dir` guarda `events.jsonl` e os JPGs em `snapshots/`;
+  `dashboard.db_path` define o SQLite separadamente. `--evidence-dir`
+  reúne os três na mesma pasta. A pasta de evidências e `snapshots/` usam
+  permissão só do dono (0700) e não podem ser links simbólicos.
+- Snapshots são gravados em `INTRUSION_START` (N2) e `MODEL_UNAVAILABLE`, quando há frame e
+  `alarm.save_snapshots` está ligado. JPGs de versões anteriores na raiz da pasta
+  são movidos para `snapshots/` na partida.
+- `dashboard.retention_days` (padrão 30, mínimo 1) vale para eventos do SQLite,
+  snapshots e linhas do JSONL. O descarte roda na partida e depois a cada hora;
+  as leituras do dashboard já ignoram eventos vencidos mesmo antes do descarte.
+- `artifacts/` e `videos/` estão no `.gitignore`.
 
-Veja [como calibrar](docs/MUNCK-MODEL.md#calibração-de-zonas) e [as opções de configuração](docs/ARCHITECTURE.md#configuração-json).
+## ⚙️ Configuração de Zonas
 
-## 📹 Fontes e configurações
+Cada zona no JSON define seu nível de risco (`critical` se omitido) e ao
+menos três vértices com coordenadas normalizadas de 0 a 1. Exemplo de
+entrada para a lista `zones`:
 
-| Arquivo | Fontes e zonas de exemplo |
-|---|---|
-| `config/poc-single-camera.json` | Webcam 0; uma zona crítica; dashboard em loopback. |
-| `config/1camera_two_zones.json` | Webcam 0; uma zona de atenção e outra crítica. |
-| `config/1camera_real.json` | Webcam 0; uma zona crítica; confirmação em 2 quadros, confiança 0,25. |
-| `config/2cameras_real.json` | Webcams 0 e 1; uma zona crítica por câmera. |
-| `config/example.json` | Webcams 0 a 3; uma zona **de atenção** por câmera; requisitos de EPI de exemplo, com detector EPI desabilitado. |
-
-O dashboard embutido usa HTTP (MJPEG para vídeo, SSE para eventos). **Não tem autenticação:** use `dashboard.host: "127.0.0.1"` para testes locais; os exemplos, exceto a POC, escutam em `0.0.0.0`. Consulte [os endpoints](docs/ARCHITECTURE.md#dashboard-integrado-http) e [a demo web opcional](docs/CLOUD_DEMO.md).
-
-Para exercitar quatro fontes sem câmeras, ajuste o host e calibre as zonas de uma cópia de `config/example.json` salva como `config/local_4cameras.json`. Informe os vídeos na ordem: frente esquerda, frente direita, traseira esquerda e traseira direita.
-
-```bash
-python scripts/simulate_4cameras.py --config config/local_4cameras.json \
-  --videos videos/cam0.mp4 videos/cam1.mp4 videos/cam2.mp4 videos/cam3.mp4
+```json
+{
+  "zone_id": "zona_atencao",
+  "camera_id": "cam_0",
+  "label": "Área de Operação",
+  "level": "attention",
+  "points": [{"x": 0.1, "y": 0.9}, {"x": 0.5, "y": 0.2}, {"x": 0.9, "y": 0.9}]
+}
 ```
 
-O script ativa a operação e lê cada arquivo uma vez; não faz looping. Os vídeos não acompanham o repositório. `python scripts/generate_test_videos.py` gera quatro vídeos com retângulos sintéticos para teste visual do fluxo, não para validar o detector. Não há cena nem script Blender versionado.
+IDs de câmera e de zona repetidos são recusados ao carregar a configuração.
 
-## 🧪 Testes e próximos passos
-
+Calibre os polígonos com (requer o ambiente GUI descrito em [docs/INSTALL-DEMO.md](docs/INSTALL-DEMO.md)):
 ```bash
-python -m pip install -e '.[dev]'
-python -m pytest tests/ -v
+python scripts/calibrate_zone.py --source <video_ou_camera> --camera-id cam_0
 ```
 
-Veja o [plano de validação](docs/VALIDATION.md) e o [roadmap](docs/ROADMAP.md).
+## 🔊 Comportamento de Alarme
+
+| Nível | Evento | Som | Snapshot | Log |
+|-------|--------|-----|----------|-----|
+| N1 — Atenção | `ATTENTION_START` / `ATTENTION_END` | Na entrada: tom de 600 Hz via winsound, campainha do terminal com pygame ou silêncio no fallback | ❌ | ✅ |
+| N2 — Perigo | `INTRUSION_START` / `INTRUSION_END` | Na entrada: arquivo via pygame (ou campainha sem arquivo), três tons de 1000 Hz via winsound ou campainha no fallback | Entrada, se habilitado | ✅ |
+
+## 🏗️ Arquitetura
+
+```
+Câmera (thread/câmera)
+  → PersonDetector (YOLO11n + ByteTrack)
+  → RulesEngine (zona ATTENTION ou CRITICAL)
+  → AlarmManager (som diferenciado + snapshot + JSONL)
+  → EventStore (SQLite)
+  → DashboardServer (MJPEG + SSE, 127.0.0.1:8080)
+```
+
+Veja a [arquitetura e a API](docs/ARCHITECTURE.md), o [roteiro da POC com
+uma câmera](docs/POC-v0.1.md) e a [demo Flask opcional](docs/CLOUD_DEMO.md),
+separada do dashboard integrado.
+
+## 🧪 Testes e CI
+
+```bash
+PYTHONPATH=src .venv/bin/python -m pytest tests -q --cov=munck_safety --cov-fail-under=81
+```
+
+O workflow **Python CI** (`.github/workflows/ci.yml`) roda em push e PR para `main`
+com Python 3.12: instala as dependências de `uv.lock`, gera e instala o wheel,
+valida `config/demo.json` e `scripts/setup_demo.sh`, roda o pytest com
+cobertura mínima de 81% e audita as dependências com pip-audit. O Ruff roda
+apenas como informativo.
+
+## 📁 Configs disponíveis
+
+| Arquivo | Descrição |
+|---------|-----------|
+| `config/demo.json` | Demo local travada: 1 clipe de amostra, CPU, snapshots desligados |
+| `config/blender_4cameras.json` | 4 vídeos do Blender, N1+N2 por câmera |
+| `config/1camera_two_zones.json` | 1 câmera, 2 zonas (N1+N2) |
+| `config/1camera_real.json` | Webcam 0, uma zona crítica; confirmação em 2 quadros, confiança 0,25 |
+| `config/2cameras_real.json` | Webcams 0 e 1, uma zona crítica por câmera |
+| `config/example.json` | Webcams 0 a 3, uma zona de atenção por câmera; detector EPI desabilitado |
+| `config/poc-single-camera.json` | POC mínima, 1 câmera + 1 zona |
+
+---
+
+GitHub: https://github.com/IsraelSiq/munck-safety-system

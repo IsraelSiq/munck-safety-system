@@ -9,7 +9,9 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from os.path import isfile
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -38,9 +40,12 @@ class CameraCapture:
         cfg: CameraConfig,
         on_health_change: Optional[HealthCallback] = None,
         max_queue: int = 4,
+        *,
+        frame_ready: threading.Event | None = None,
     ) -> None:
         self.cfg = cfg
         self._on_health = on_health_change
+        self._frame_ready = frame_ready
         self._queue: queue.Queue[Frame] = queue.Queue(maxsize=max_queue)
         self._stop_event = threading.Event()
         self._thread = threading.Thread(
@@ -78,7 +83,8 @@ class CameraCapture:
                 self._wait_reconnect()
                 continue
             self._mark_online()
-            eof = self._capture_loop(cap)
+            finite_file = isinstance(source, str) and isfile(source)
+            eof = self._capture_loop(cap, finite_file=finite_file)
             cap.release()
             if eof:
                 # Arquivo de video finito chegou ao fim: nao e perda de stream.
@@ -90,7 +96,7 @@ class CameraCapture:
                 self._mark_offline()
                 self._wait_reconnect()
 
-    def _capture_loop(self, cap: cv2.VideoCapture) -> bool:
+    def _capture_loop(self, cap: cv2.VideoCapture, *, finite_file: bool = False) -> bool:
         """Le frames ate falhar/parar. Retorna True se foi fim de arquivo."""
         failures = 0
         while not self._stop_event.is_set():
@@ -109,12 +115,24 @@ class CameraCapture:
             self._health.last_frame_ts = time.monotonic()
             f = Frame(camera_id=self.cfg.camera_id, image=frame,
                       timestamp=self._health.last_frame_ts)
+            if finite_file:
+                while not self._stop_event.is_set():
+                    try:
+                        self._queue.put(f, timeout=0.1)
+                    except queue.Full:
+                        continue
+                    if self._frame_ready is not None:
+                        self._frame_ready.set()
+                    break
+                continue
             if self._queue.full():
                 try:
                     self._queue.get_nowait()
                 except queue.Empty:
                     pass
             self._queue.put_nowait(f)
+            if self._frame_ready is not None:
+                self._frame_ready.set()
         return False
 
     @staticmethod
@@ -130,8 +148,9 @@ class CameraCapture:
     def _open(self, source: int | str) -> Optional[cv2.VideoCapture]:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
-            log.warning("camera_open_failed",
-                        camera_id=self.cfg.camera_id, source=source)
+            # Nunca registrar a fonte bruta: URLs RTSP podem conter credenciais.
+            log.warning("camera_open_failed", camera_id=self.cfg.camera_id,
+                        source_kind=_source_kind(source))
             return None
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
@@ -165,3 +184,16 @@ class CameraCapture:
             return int(source)
         except ValueError:
             return source
+
+
+def _source_kind(source: int | str) -> str:
+    """Classifica a fonte para diagnóstico sem expor caminho, URL ou credenciais."""
+    if isinstance(source, int):
+        return "device"
+    try:
+        scheme = urlsplit(source).scheme.lower()
+    except ValueError:
+        return "unknown"
+    if len(scheme) > 1:
+        return f"url:{scheme}"
+    return "file"

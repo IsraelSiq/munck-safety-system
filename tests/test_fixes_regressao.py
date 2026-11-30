@@ -197,7 +197,7 @@ class TestSnapshotPath:
 
         assert name is not None
         assert "/" not in name
-        assert (tmp_path / name).exists()
+        assert (tmp_path / "snapshots" / name).exists()
         assert cv2 is not None
 
 

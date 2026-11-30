@@ -26,9 +26,9 @@ validá-la exige um modelo adequado e um protocolo separado.
 2. Grave ou obtenha vídeos de uso autorizado com uma câmera fixa e uma pessoa
    real. Para a sequência principal, use uma pessoa visível que começa fora da
    zona, entra nela, permanece alguns instantes e sai. A confirmação precisa
-   de três frames **processados** consecutivos dentro e a saída, de cinco
-   processados sem o track na zona. Deixe margem antes do fim do vídeo:
-   a captura pode descartar quadros e não simula a cadência original.
+   de três frames consecutivos com inferência válida e track dentro; a
+   saída, de cinco frames com inferência válida sem o track na zona.
+   Deixe margem no clipe para confirmar a saída antes do EOF.
    Prepare também, se possível, vídeos separados de uma pessoa
    que permanece fora da zona e de uma pessoa na zona com a operação inativa.
    Não publique imagens sem autorização dos participantes.
@@ -42,8 +42,9 @@ validá-la exige um modelo adequado e um protocolo separado.
    incluídos são apenas um exemplo e não representam uma zona real de operação.
 
 4. O dashboard nesta configuração escuta somente em `127.0.0.1`. Mantenha-o
-   nessa interface durante a demonstração: o servidor não tem autenticação.
-   Não altere o host para `0.0.0.0` nem exponha a porta 8080 à rede pública.
+   nessa interface durante a demonstração: o servidor não tem autenticação
+   nem TLS e a configuração rejeita hosts fora de loopback. Não exponha a
+   porta 8080 por proxy ou túnel.
 
 Para usar a webcam definida como fonte padrão, omita `--source`: o valor `"0"`
 da configuração é convertido no índice inteiro da webcam pelo capturador.
@@ -66,8 +67,8 @@ crítica por padrão. Refaça a calibração se o enquadramento mudar.
 
 ## Usar `--evidence-dir`
 
-`--evidence-dir <pasta>` sobrescreve onde são gravados snapshots, `events.jsonl`
-e o banco `events.db`. Espaços nas extremidades são removidos; valor vazio ou só
+`--evidence-dir <pasta>` reúne `events.jsonl`, `events.db` e a subpasta
+`snapshots/`. Espaços nas extremidades são removidos; valor vazio ou só
 com espaços é rejeitado com erro de CLI (`--evidence-dir não pode ser vazio.`).
 Use uma pasta por rodada para não misturar evidências.
 
@@ -90,10 +91,15 @@ Confirme no dashboard ou no log que `INTRUSION_END` foi emitido **antes** de
 interromper o processo; se o vídeo terminar antes disso, a rodada não
 demonstrou o encerramento da intrusão.
 
-Ao chegar ao fim de um arquivo, a thread de captura registra `video_finished`
-e termina, mas o loop principal do app permanece ativo. Após confirmar os
-eventos esperados (ou registrar a rodada como incompleta), pressione `Ctrl+C`
-para encerrar o processo.
+Para um arquivo de vídeo local, a captura entrega todos os frames decodificados
+em ordem, sem descartá-los quando a fila enche. Nesse caso, a leitura espera
+espaço na fila em vez de seguir o FPS do vídeo em tempo real. Webcam e RTSP
+continuam descartando o frame mais antigo quando a fila enche.
+
+Ao chegar ao fim do arquivo, a thread de captura registra `video_finished`
+e termina, mas o loop principal do app ainda pode ter frames na fila para
+processar e permanece ativo. Após confirmar os eventos esperados (ou registrar
+a rodada como incompleta), pressione `Ctrl+C` para encerrar o processo.
 
 ### Negativo: pessoa fora da zona, operação ativa
 
@@ -132,7 +138,7 @@ porta 8080 para o dashboard. Não apague as evidências até confirmar que há c
 
 - Abra `http://127.0.0.1:8080` na máquina que executa a POC e confirme os
   eventos no dashboard.
-- Confira `events.jsonl`, `events.db` e os snapshots na pasta passada a
+- Confira `events.jsonl`, `events.db` e os JPGs em `snapshots/` na pasta passada a
   `--evidence-dir` para cada cenário (`artifacts/poc-entrada-saida/`,
   `artifacts/poc-fora-zona/` ou `artifacts/poc-sem-operacao/`).
 - No cenário positivo, procure `INTRUSION_START` e `INTRUSION_END`, além do

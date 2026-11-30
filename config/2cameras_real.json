@@ -95,7 +95,7 @@
   },
   "dashboard": {
     "enabled": true,
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8080,
     "retention_days": 30,
     "db_path": "artifacts/events.db",

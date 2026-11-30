@@ -9,7 +9,7 @@ Na raiz do projeto, num ambiente virtual:
 
 ```bash
 python -m pip install -e '.[dev]'
-python -m pytest tests/ -v --tb=short
+python -m pytest tests/ -q --cov=munck_safety --cov-fail-under=81
 ```
 
 A suíte roda sem câmera real ou inferência sobre vídeo. Ela cobre regras de
@@ -65,12 +65,21 @@ python -m munck_safety.app --config config/poc-single-camera.json \
 
 ## Nível 4 — Quatro arquivos em paralelo
 
-Siga o [exemplo do simulador](../README.md#-fontes-e-configurações), usando
-os quatro IDs de câmera de `config/example.json`. Por padrão, essa base
-tem zonas de atenção; use `level: "critical"` na zona que deve testar
-intrusão e snapshot. Meça FPS processado por fonte, latência até o alerta,
-CPU/RAM e independência do estado entre câmeras. Os arquivos não estão
-sincronizados por timestamp e quadros podem ser descartados.
+Use a [demo com vídeos do Blender](../README.md#2-demo-com-4-câmeras-vídeos-do-blender)
+ou calibre uma cópia de `config/example.json` como `config/local_4cameras.json`
+e informe seus quatro vídeos em ordem (frente esquerda, frente direita,
+traseira esquerda, traseira direita):
+
+```bash
+python scripts/simulate_4cameras.py --config config/local_4cameras.json \
+  --videos videos/cam0.mp4 videos/cam1.mp4 videos/cam2.mp4 videos/cam3.mp4
+```
+
+O script inicia com operação ativa. A base `config/example.json` tem zonas
+de atenção; use `level: "critical"` para testar intrusão e snapshot. Meça
+FPS processado por fonte, latência até o alerta, CPU/RAM e independência do
+estado entre câmeras. A ordem de quadros de cada arquivo local é preservada,
+mas não há sincronização por timestamp entre fontes.
 
 ## Nível 5 — RTSP local e reconexão
 
@@ -89,7 +98,9 @@ fonte **depois** de receber frames e depois restaure-a. Registre
 `STREAM_LOST` quando a captura detectar falhas e/ou `CAMERA_OFFLINE`
 quando o monitor detectar timeout de uma câmera antes online; meça o tempo
 até receber novos quadros. O indicador “Câmeras Online” do dashboard
-integrado não é evidência de reconexão: ele conta câmeras descobertas.
+integrado exige quadro recente, mas a imagem anterior pode permanecer no
+cartão offline; confirme a chegada de novos quadros, não apenas a presença
+de imagem.
 
 ## Nível 6 — Hardware e campo (planejado)
 

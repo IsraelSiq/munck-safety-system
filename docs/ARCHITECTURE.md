@@ -5,7 +5,7 @@
 ```mermaid
 flowchart TD
     Source["Webcam / arquivo / RTSP"] --> Capture["CameraCapture: thread e fila por câmera"]
-    Capture --> Person["PersonDetector: YOLO + tracker padrão do Ultralytics"]
+    Capture --> Person["PersonDetector: YOLO + ByteTrack"]
     Person --> Rules["RulesEngine: zonas por câmera, com operação ativa"]
     Person --> JPEG["Anotações e JPEG"]
     JPEG --> HTTP["DashboardServer opcional: HTTP / MJPEG / SSE"]
@@ -24,27 +24,31 @@ flowchart TD
     JSONL -->|arquivos JPG| HTTP
 ```
 
-`app.main` inicia um capturador por fonte e consome até um frame por câmera
-em cada passagem do loop principal. A fila de captura comporta quatro quadros
-e descarta o mais antigo ao encher. Falhas de leitura podem iniciar reconexão;
-EOF reconhecido em arquivo gera `video_finished` e encerra só a captura, sem
-`STREAM_LOST` nesse caminho. Não há looping nem controle de cadência por
-timestamp nos arquivos. O pipeline não depende de Jetson nem de um número
-fixo de câmeras; a inferência não é em lote.
+`app.main` inicia um capturador por fonte e consulta cada fila de forma não
+bloqueante. Sem quadros disponíveis, aguarda a sinalização de um capturador.
+A fila comporta quatro quadros: webcam/RTSP descartam o mais antigo quando
+enche, enquanto arquivos locais esperam espaço e preservam a ordem de
+decodificação. Falhas de leitura podem iniciar reconexão; EOF reconhecido
+em arquivo gera `video_finished` e encerra só a captura, sem `STREAM_LOST`
+nesse caminho. O app ainda pode processar quadros na fila. Não há looping
+nem controle de cadência por timestamp nos arquivos. O pipeline não depende
+de Jetson nem de um número fixo de câmeras; a inferência não é em lote.
 
-`PersonDetector` usa `YOLO.track(..., persist=True)`, normalmente com uma
-instância de modelo por câmera. A aplicação não seleciona ByteTrack
-explicitamente. Só são retornadas caixas da classe pessoa com ID de track;
-esse ID não é uma identidade global entre câmeras. Falha de inferência é
-registrada e devolve uma lista vazia.
+`PersonDetector` usa `YOLO.track(..., tracker="bytetrack.yaml", persist=True)`
+com uma instância de modelo por câmera, sem compartilhar o rastreador se
+uma instância não carregar. Só são retornadas caixas da classe pessoa com
+ID de track, que não é uma identidade global entre câmeras. Lista vazia é
+uma inferência válida sem tracks; falha retorna `None`, não avança as
+regras e dispara uma verificação imediata de saúde sem adiar o tick
+periódico.
 
 ## Regras por zona e EPI
 
 `RulesEngine.process` usa o centro inferior da caixa normalizada e
 `Polygon.contains`: a borda não conta como dentro. Avalia todos os polígonos
 da câmera independentemente e retorna a ocupação imediata
-`{zone_id: {track_id, ...}}`, antes da confirmação do alerta. Use IDs de zona
-distintos, pois a geometria e o estado são indexados por esse ID.
+`{zone_id: {track_id, ...}}`, antes da confirmação do alerta. A configuração
+rejeita IDs de câmera e IDs de zona duplicados.
 
 - Fora da operação, a ocupação é vazia. No app, apenas `--operation-active`
   sinaliza a operação na inicialização; não há acionamento pelo dashboard
@@ -53,10 +57,10 @@ distintos, pois a geometria e o estado são indexados por esse ID.
   para zonas de atenção nesse caminho. Encerrar o app não chama o setter.
 - Cada track precisa de `confirmation_frames` quadros consecutivos dentro
   e `hysteresis_frames` quadros processados sem ele na zona para encerrar.
-  Perder o track em um quadro processado conta como ausência; não receber
-  quadro não avança o contador. O cooldown é por zona/track desde o último
-  início. Estados inativos antigos são descartados após 60 s sem o track
-  na zona, durante o processamento.
+  Perder o track em uma inferência válida conta como ausência; não receber
+  quadro ou falhar na inferência não avança o contador. O cooldown é por
+  zona/track desde o último início. Estados inativos antigos são descartados
+  após 60 s sem o track na zona, durante o processamento.
 - Zonas `attention` emitem `ATTENTION_START` (WARNING) e
   `ATTENTION_END` (INFO); zonas `critical`, `INTRUSION_START` (CRITICAL)
   e `INTRUSION_END` (INFO) na saída normal.
@@ -95,8 +99,13 @@ um endpoint de saúde do dashboard.
 somente em `INTRUSION_START` e `ATTENTION_START`. Tenta salvar snapshots
 para `INTRUSION_START` e `MODEL_UNAVAILABLE` se `save_snapshots` estiver
 habilitado e houver frame; o app não fornece frame para `MODEL_UNAVAILABLE`.
-O SQLite é inicializado mesmo com dashboard desabilitado. A retenção apaga
-registros antigos do SQLite no início e a cada hora; não limpa JSONL nem JPGs.
+O SQLite é inicializado mesmo com dashboard desabilitado. O app valida a pasta
+de evidências e `snapshots/` antes de gravar, aplica permissão 0700 e recusa
+redirecionamentos nessas pastas. Na partida, tenta migrar JPGs legados da raiz
+para `snapshots/`. Se a gravação do JPG falhar, o evento não recebe referência
+ao arquivo. A retenção descarta registros antigos do SQLite, linhas do JSONL
+e JPGs elegíveis na partida e a cada hora. As consultas do dashboard também
+filtram eventos vencidos independentemente do descarte físico.
 
 Além do loop principal e das threads de captura (que também podem emitir
 eventos), há threads do servidor HTTP e de suas requisições, de ping SSE
@@ -107,22 +116,27 @@ e threads de áudio por alerta sonoro.
 `app.main` serve HTML/JS embutidos em `dashboard/server.py`, sem Flask e
 sem depender de `dashboard/index.html`. A página mostra MJPEG anotado
 (caixas, IDs e polígonos), log de até 200 eventos e um banner por 10 s após
-intrusão crítica ao vivo. O painel descobre câmeras com frames via
-`/api/summary` a cada 5 s: o contador é de câmeras descobertas, não de saúde
-atual. O tempo exibido conta desde a abertura da página. O stream MJPEG
-usa o último JPEG recebido, inclusive se a fonte deixar de atualizar.
+intrusão crítica ao vivo, ou até o operador clicar em **Reconhecer**. O
+painel consulta `/api/summary` a cada 5 s e distingue câmeras online,
+câmeras aguardando imagem e câmeras offline com ou sem última imagem. O
+contador exige câmera online e frame recente segundo `camera_timeout_s`.
+O tempo exibido conta desde a abertura da página. O MJPEG envia o último
+JPEG disponível ao abrir e somente versões novas depois; a página pode
+continuar mostrando a última imagem de uma câmera offline.
 
 | GET | Retorno |
 |---|---|
 | `/` | Dashboard embutido. |
-| `/api/summary` | Contagens por tipo e severidade, até 10 eventos recentes e IDs de câmeras com JPEG. |
+| `/api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, IDs em `cameras`, estado por ID em `camera_status` (`online` e `has_frame`) e total `cameras_online`. |
 | `/api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
 | `/api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
-| `/snapshots/<arquivo>` | JPEG de evidência pelo nome retornado no campo `snapshot` da consulta. |
+| `/snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. |
 | `/camera/<camera_id>/stream` | Stream MJPEG. |
-| `/events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. |
+| `/events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
 
-Não há autenticação; restrinja o servidor a loopback para uso local. O
+Não há autenticação nem TLS; quando ativo, o servidor integrado exige
+`localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
+exponha por proxy ou túnel. O
 [servidor opcional de demonstração](CLOUD_DEMO.md) é separado e usa Flask
 e Socket.IO.
 
@@ -138,7 +152,7 @@ e Socket.IO.
 | `health` | `heartbeat_interval_s` (10; também é a cadência das verificações) e `camera_timeout_s` (5). |
 | `ppe_detector` | `enabled` (false), `model_path` (`yolo11n-ppe.pt`), `confidence_threshold` (0,4), `device` (`cpu`). |
 | `ppe_zones` | Vazia por padrão; entradas com `zone_id` cadastrado em `zones`, lista `required_ppe`, `confirmation_window_s` (5) e `cooldown_s` (30). |
-| `dashboard` | `enabled` (true), `host` (`0.0.0.0`), `port` (8080), `retention_days` (30), `db_path` (`artifacts/events.db`), `page_size` (50). |
+| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50). |
 | `log_level` | Nível do log estruturado; padrão `INFO`. |
 
 `--evidence-dir` sobrescreve `alarm.artifacts_dir` e `dashboard.db_path`.
