@@ -181,4 +181,7 @@ if __name__ == '__main__':
         threading.Thread(target=video_player, args=(sources,), daemon=True).start()
     
     print("🚀 http://localhost:5000")
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+    socketio.run(
+        app, host='0.0.0.0', port=5000, debug=False, use_reloader=False,
+        allow_unsafe_werkzeug=True,
+    )
