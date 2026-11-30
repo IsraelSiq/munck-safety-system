@@ -136,8 +136,16 @@ def main(argv=None) -> int:
 
     captures: list[CameraCapture] = []
     try:
-        health_monitor = HealthMonitor(cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse)
+        health_monitor = HealthMonitor(
+            cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse,
+            started_at=time.monotonic(),
+        )
         engine.operation_active = args.operation_active
+
+        detector: PersonDetector | None = None
+
+        def _get_model_available() -> bool:
+            return True if detector is None else bool(detector.available)
 
         if cfg.dashboard.enabled:
             dashboard = DashboardServer(
@@ -148,6 +156,7 @@ def main(argv=None) -> int:
                     _set_operation_active if cfg.dashboard.allow_operation_toggle else None
                 ),
                 get_active_alerts=engine.active_alerts,
+                get_model_available=_get_model_available,
             )
             dashboard.start()
 

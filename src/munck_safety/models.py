@@ -143,6 +143,7 @@ class CameraHealth:
     online: bool
     last_frame_ts: float
     consecutive_failures: int = 0
+    online_since: float = 0.0
 
 
 @dataclass(slots=True)

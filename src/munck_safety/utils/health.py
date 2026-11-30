@@ -38,13 +38,17 @@ class HealthMonitor:
         cfg: HealthConfig,
         alarm_cfg: AlarmConfig,
         on_event: EventCallback | None = None,
+        *,
+        started_at: float | None = None,
     ) -> None:
         self._cfg = cfg
         self._alarm_cfg = alarm_cfg
         self._on_event = on_event
+        self._started_at = started_at
         self._last_heartbeat_ts: float = 0.0
         self._storage_warning_sent: bool = False
         self._model_warning_sent: bool = False
+        self._pending_first_frame: dict[str, float] = {}
 
     def tick(
         self,
@@ -55,8 +59,23 @@ class HealthMonitor:
         ts = now if now is not None else time.monotonic()
 
         for cam in cameras:
-            if cam.online and (ts - cam.last_frame_ts) > self._cfg.camera_timeout_s:
+            if not cam.online:
+                self._pending_first_frame.pop(cam.camera_id, None)
+                continue
+            if cam.last_frame_ts <= 0:
+                if cam.online_since > 0 and cam.online_since <= ts:
+                    baseline = cam.online_since
+                elif self._started_at is not None and self._started_at <= ts:
+                    baseline = self._started_at
+                else:
+                    baseline = self._pending_first_frame.setdefault(cam.camera_id, ts)
+                elapsed = ts - baseline
+            else:
+                self._pending_first_frame.pop(cam.camera_id, None)
+                elapsed = ts - cam.last_frame_ts
+            if elapsed > self._cfg.camera_timeout_s:
                 cam.online = False
+                self._pending_first_frame.pop(cam.camera_id, None)
                 self._emit(SafetyEvent(
                     kind=EventKind.CAMERA_OFFLINE, severity=Severity.WARNING,
                     camera_id=cam.camera_id, track_id=None, zone_id=None,

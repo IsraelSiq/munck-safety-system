@@ -83,6 +83,12 @@ _HTML = (
     border-bottom:2px solid #f87171
   }
   .conn-banner.show{display:flex}
+  .model-banner{
+    display:none;background:#7f1d1d;color:#fef2f2;padding:.6rem 2rem;
+    font-weight:700;font-size:.9rem;align-items:center;gap:.75rem;
+    border-bottom:2px solid #ef4444
+  }
+  .model-banner.show{display:flex}
   .alarm-banner{
     display:none;padding:.65rem 2rem;font-weight:700;font-size:.95rem;
     align-items:center;gap:1rem
@@ -90,12 +96,16 @@ _HTML = (
   .alarm-banner.show{display:flex}
   .alarm-banner.critical{background:#ef4444;color:#fff}
   .alarm-banner.attention{background:#f59e0b;color:#0f172a}
+  .alarm-banner.stale{
+    background:#334155;color:#f8fafc;border-bottom:2px solid #f59e0b
+  }
   .alarm-banner button{
     margin-left:auto;border:none;padding:.32rem .85rem;border-radius:.25rem;
     cursor:pointer;font-weight:700
   }
   .alarm-banner.critical button{background:#fff;color:#ef4444}
   .alarm-banner.attention button{background:#0f172a;color:#fef3c7}
+  .alarm-banner.stale button{background:#0f172a;color:#f8fafc}
   .cameras{
     display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));
     gap:1rem;padding:1rem 2rem
@@ -155,7 +165,7 @@ _HTML = (
   }
   .log-item.INTRUSION_START{background:#2d0a0a}
   .log-item.ATTENTION_START{background:#2d1f06}
-  .log-item .time{color:#475569;flex-shrink:0;font-size:.7rem}
+  .log-item .time{color:#cbd5e1;flex-shrink:0;font-size:.7rem}
   .log-item .badge{
     padding:.1rem .4rem;border-radius:3px;font-size:.65rem;font-weight:700;flex-shrink:0
   }
@@ -184,6 +194,10 @@ _HTML = (
   <span>🔌 Conexão SSE desconectada — eventos em tempo real interrompidos. Reconectando…</span>
 </div>
 
+<div class="model-banner" id="model-banner">
+  <span>Modelo de detecção indisponível — monitoramento de zonas (N1/N2) suspenso.</span>
+</div>
+
 <div class="alarm-banner" id="alarm-banner">
   <span id="alarm-msg">🚨 INTRUSÃO DETECTADA</span>
   <button id="alarm-ack" type="button">Reconhecer</button>
@@ -194,7 +208,7 @@ _HTML = (
 <div class="summary">
   <div class="card danger"><h3>Intrusões</h3><p id="s-intrusions">0</p></div>
   <div class="card warn"><h3>Câmeras Online</h3><p id="s-cameras">0</p></div>
-  <div class="card"><h3>Uptime</h3><p id="s-uptime">0s</p></div>
+  <div class="card"><h3>Tempo ativo</h3><p id="s-uptime">0s</p></div>
 </div>
 
 <div class="log-section">
@@ -210,13 +224,18 @@ let startTime = Date.now();
 let eventSource = null;
 let reconnectTimer = null;
 let sseConnected = false;
+let sseWasDisconnected = false;
+let streamEpoch = 0;
+let modelAvailable = true;
 let operationActive = null;
 let operationToggleable = false;
 let opBusy = false;
 let acknowledgedCritical = false;
 let acknowledgedAttention = false;
+let displayedBannerKind = null;
 const activeIntrusions = new Map();
 const activeAttentions = new Map();
+const cameraOnline = new Map();
 const seenEventIds = new Set();
 
 function alertKey(cam, zone, track) {
@@ -255,11 +274,16 @@ function connectSSE() {
   eventSource = new EventSource('/events/stream');
 
   eventSource.onopen = () => {
+    if (sseWasDisconnected) {
+      sseWasDisconnected = false;
+      streamEpoch++;
+    }
     setSSEState('connected');
     updateStats();
   };
 
   eventSource.onerror = () => {
+    sseWasDisconnected = true;
     setSSEState('disconnected');
     if (eventSource) {
       eventSource.close();
@@ -278,6 +302,12 @@ function connectSSE() {
   eventSource.addEventListener('ping', () => {});
 }
 
+function renderModelState() {
+  const banner = document.getElementById('model-banner');
+  if (banner) banner.classList.toggle('show', !modelAvailable);
+  renderOperationState();
+}
+
 function renderOperationState() {
   const wrap = document.getElementById('op-controls');
   const badge = document.getElementById('op-badge');
@@ -287,7 +317,11 @@ function renderOperationState() {
     return;
   }
   wrap.classList.add('show');
-  if (operationActive) {
+  if (operationActive && !modelAvailable) {
+    badge.textContent = '🔴 Operação degradada (modelo indisponível)';
+    badge.className = 'pill err';
+    btn.textContent = 'Desativar operação';
+  } else if (operationActive) {
     badge.textContent = '🟢 Operação ativa';
     badge.className = 'pill ok';
     btn.textContent = 'Desativar operação';
@@ -353,54 +387,84 @@ function removeAlert(map, cam, zone, track) {
   }
 }
 
+function isCameraLive(camId) {
+  return !camId || cameraOnline.get(camId) !== false;
+}
+
 function renderAlerts() {
   const banner = document.getElementById('alarm-banner');
   const msgEl = document.getElementById('alarm-msg');
 
+  const liveIntrusions = [];
+  const staleIntrusions = [];
   const alarmCams = new Set();
-  const attentionCams = new Set();
   for (const item of activeIntrusions.values()) {
-    if (item.cam) alarmCams.add(item.cam);
-  }
-  for (const item of activeAttentions.values()) {
-    if (item.cam) attentionCams.add(item.cam);
+    if (isCameraLive(item.cam)) {
+      liveIntrusions.push(item);
+      if (item.cam) alarmCams.add(item.cam);
+    } else {
+      staleIntrusions.push(item);
+    }
   }
 
-  const hasCritical = activeIntrusions.size > 0 && !acknowledgedCritical;
-  const hasAttention = activeAttentions.size > 0 && !acknowledgedAttention;
+  const liveAttentions = [];
+  const staleAttentions = [];
+  const attentionCams = new Set();
+  for (const item of activeAttentions.values()) {
+    if (isCameraLive(item.cam)) {
+      liveAttentions.push(item);
+      if (item.cam) attentionCams.add(item.cam);
+    } else {
+      staleAttentions.push(item);
+    }
+  }
+
+  const hasLiveCritical = liveIntrusions.length > 0 && !acknowledgedCritical;
+  const hasLiveAttention = liveAttentions.length > 0 && !acknowledgedAttention;
+  const hasStaleCritical = staleIntrusions.length > 0 && !acknowledgedCritical;
+  const hasStaleAttention = staleAttentions.length > 0 && !acknowledgedAttention;
 
   document.querySelectorAll('.cam-card').forEach((card) => {
     const camId = card.id.startsWith('cam-') ? card.id.slice(4) : '';
-    const showAlarm = hasCritical && alarmCams.has(camId);
-    const showAttention = !showAlarm && hasAttention && attentionCams.has(camId);
+    const isOffline = card.classList.contains('offline');
+    const showAlarm = !isOffline && hasLiveCritical && alarmCams.has(camId);
+    const showAttention = !isOffline && !showAlarm && hasLiveAttention && attentionCams.has(camId);
     card.classList.toggle('alarm', showAlarm);
     card.classList.toggle('attention', showAttention);
   });
 
-  if (!hasCritical && !hasAttention) {
-    banner.className = 'alarm-banner';
-    return;
-  }
-
-  if (hasCritical) {
-    const items = Array.from(activeIntrusions.values());
-    const latest = items[items.length - 1];
-    const extra = items.length > 1 ? ' (+' + (items.length - 1) + ')' : '';
+  if (hasLiveCritical) {
+    const latest = liveIntrusions[liveIntrusions.length - 1];
+    const extra = liveIntrusions.length > 1 ? ' (+' + (liveIntrusions.length - 1) + ')' : '';
     msgEl.textContent = '🚨 INTRUSÃO: ' + latest.target + extra;
     banner.className = 'alarm-banner show critical';
-  } else {
-    const items = Array.from(activeAttentions.values());
-    const latest = items[items.length - 1];
-    const extra = items.length > 1 ? ' (+' + (items.length - 1) + ')' : '';
+    displayedBannerKind = 'critical';
+  } else if (hasLiveAttention) {
+    const latest = liveAttentions[liveAttentions.length - 1];
+    const extra = liveAttentions.length > 1 ? ' (+' + (liveAttentions.length - 1) + ')' : '';
     msgEl.textContent = '⚠️ ATENÇÃO: ' + latest.target + extra;
     banner.className = 'alarm-banner show attention';
+    displayedBannerKind = 'attention';
+  } else if (hasStaleCritical || hasStaleAttention) {
+    const items = hasStaleCritical ? staleIntrusions : staleAttentions;
+    const label = hasStaleCritical ? 'INTRUSÃO' : 'ATENÇÃO';
+    const latest = items[items.length - 1];
+    const extra = items.length > 1 ? ' (+' + (items.length - 1) + ')' : '';
+    msgEl.textContent =
+      'Último estado conhecido (' + label + ' — câmera indisponível, sem vídeo ao vivo): ' +
+      latest.target + extra;
+    banner.className = 'alarm-banner show stale';
+    displayedBannerKind = hasStaleCritical ? 'critical' : 'attention';
+  } else {
+    banner.className = 'alarm-banner';
+    displayedBannerKind = null;
   }
 }
 
 function acknowledgeAlerts() {
-  if (activeIntrusions.size > 0 && !acknowledgedCritical) {
+  if (displayedBannerKind === 'critical') {
     acknowledgedCritical = true;
-  } else if (activeAttentions.size > 0 && !acknowledgedAttention) {
+  } else if (displayedBannerKind === 'attention') {
     acknowledgedAttention = true;
   }
   renderAlerts();
@@ -456,6 +520,9 @@ function handleEvent(ev) {
     acknowledgedAttention = false;
     renderOperationState();
     renderAlerts();
+  } else if (type === 'MODEL_UNAVAILABLE') {
+    modelAvailable = false;
+    renderModelState();
   } else if ((type === 'STREAM_LOST' || type === 'CAMERA_OFFLINE') && cam) {
     const existing = document.getElementById('cam-' + cam);
     updateCamera(cam, {
@@ -500,15 +567,31 @@ function updateCamera(camId, {online, has_frame}) {
   const pill = card.querySelector('.cam-pill');
   const status = card.querySelector('.cam-status');
   const wasOffline = card.classList.contains('offline');
+  cameraOnline.set(camId, Boolean(online));
   let img = view.querySelector('img');
 
   if (has_frame && !img) {
     img = document.createElement('img');
     img.alt = camId;
+    img.dataset.streamEpoch = String(streamEpoch);
+    img.onerror = () => {
+      if (cameraOnline.get(camId) && sseConnected) {
+        setTimeout(() => {
+          if (cameraOnline.get(camId) && sseConnected) {
+            img.src = '/camera/' + encodeURIComponent(camId) + '/stream?r=' + Date.now();
+          }
+        }, 1500);
+      }
+    };
     img.src = '/camera/' + encodeURIComponent(camId) + '/stream';
     view.insertBefore(img, overlay);
-  } else if (online && has_frame && wasOffline && img) {
-    img.src = '/camera/' + encodeURIComponent(camId) + '/stream?r=' + Date.now();
+  } else if (
+    online && has_frame && img &&
+    (wasOffline || img.dataset.streamEpoch !== String(streamEpoch))
+  ) {
+    img.dataset.streamEpoch = String(streamEpoch);
+    img.src =
+      '/camera/' + encodeURIComponent(camId) + '/stream?r=' + Date.now() + '_' + streamEpoch;
   }
 
   card.classList.toggle('healthy', Boolean(online && has_frame));
@@ -612,6 +695,19 @@ function updateStats() {
       'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
     d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
     document.getElementById('s-cameras').textContent = d.cameras_online;
+    if (typeof d.uptime_s === 'number') {
+      startTime = Date.now() - Math.max(0, Math.floor(d.uptime_s * 1000));
+      const up = Math.max(0, Math.floor(d.uptime_s));
+      const uh = Math.floor(up / 3600);
+      const um = Math.floor((up % 3600) / 60);
+      const us = up % 60;
+      document.getElementById('s-uptime').textContent =
+        (uh ? uh + 'h ' : '') + (um ? um + 'm ' : '') + us + 's';
+    }
+    if (typeof d.model_available === 'boolean') {
+      modelAvailable = d.model_available;
+      renderModelState();
+    }
     if (typeof d.operation_active === 'boolean') {
       operationActive = d.operation_active;
       operationToggleable = d.operation_toggleable === true;
@@ -650,14 +746,21 @@ class FrameStore:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._frames: dict[str, tuple[int, bytes]] = {}
+        self._published_at: dict[str, float] = {}
         self._viewers: set[socket.socket] = set()
         self._closed = False
 
     def put(self, camera_id: str, jpeg_bytes: bytes) -> None:
+        now = time.monotonic()
         with self._changed:
             version = self._frames.get(camera_id, (0, b""))[0] + 1
             self._frames[camera_id] = (version, jpeg_bytes)
+            self._published_at[camera_id] = now
             self._changed.notify_all()
+
+    def last_published_at(self, camera_id: str) -> float | None:
+        with self._changed:
+            return self._published_at.get(camera_id)
 
     def wait_for_frame(self, camera_id: str, version: int) -> tuple[int, bytes] | None:
         def ready() -> bool:
@@ -792,6 +895,8 @@ class _Handler(BaseHTTPRequestHandler):
     get_operation_active: Callable[[], bool] | None = None
     set_operation_active: Callable[[bool], bool] | None = None
     get_active_alerts: Callable[[], list[dict[str, object]]] | None = None
+    get_model_available: Callable[[], bool] | None = None
+    started_at: float = 0.0
     sse_stop: threading.Event | None = None
     mutations_closed: threading.Event | None = None
     mutations_lock: threading.Lock | None = None
@@ -830,6 +935,10 @@ class _Handler(BaseHTTPRequestHandler):
                     data["operation_toggleable"] = self.set_operation_active is not None
                 if self.get_active_alerts is not None:
                     data["active_alerts"] = list(self.get_active_alerts())
+                if self.get_model_available is not None:
+                    data["model_available"] = bool(self.get_model_available())
+                if self.started_at > 0:
+                    data["uptime_s"] = max(0.0, time.monotonic() - self.started_at)
                 self._send_json(data)
             elif path == "/api/events":
                 result = self.store.query(
@@ -980,13 +1089,20 @@ class _Handler(BaseHTTPRequestHandler):
         camera_status = {}
         for camera_id, health in self.camera_healths.items():
             last_frame_ts = health.last_frame_ts
+            published_ts = self.frames.last_published_at(camera_id)
+            has_frame = published_ts is not None
+            capture_fresh = (
+                health.online
+                and last_frame_ts > 0
+                and now - last_frame_ts <= self.health_cfg.camera_timeout_s
+            )
+            published_fresh = (
+                published_ts is None
+                or now - published_ts <= self.health_cfg.camera_timeout_s
+            )
             camera_status[camera_id] = {
-                "online": (
-                    health.online
-                    and last_frame_ts > 0
-                    and now - last_frame_ts <= self.health_cfg.camera_timeout_s
-                ),
-                "has_frame": self.frames.get(camera_id) is not None,
+                "online": capture_fresh and published_fresh,
+                "has_frame": has_frame,
             }
         return camera_status
 
@@ -1078,14 +1194,35 @@ class _Handler(BaseHTTPRequestHandler):
             or target.resolve().parent != self.artifacts_dir.resolve() / SNAPSHOT_DIRNAME
         ):
             log.warning("snapshot_rejected", requested=fname)
-            self._send(404, b"Not found", "text/plain")
+            self._send_snapshot_not_found()
             return
         body = target.read_bytes()
         if not body.startswith(_JPEG_MAGIC):
             log.warning("snapshot_rejected", requested=fname)
-            self._send(404, b"Not found", "text/plain")
+            self._send_snapshot_not_found()
             return
         self._send(200, body, "image/jpeg")
+
+    def _send_snapshot_not_found(self) -> None:
+        accept = (self.headers.get("Accept") or "").lower()
+        if "text/html" in accept:
+            html = (
+                "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+                "<title>Evidência indisponível — Munck Safety</title>"
+                "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;"
+                "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
+                ".box{background:#1e293b;border:1px solid #334155;border-radius:.5rem;"
+                "padding:1.5rem 2rem;max-width:460px}h1{font-size:1.1rem;margin:0 0 .5rem}"
+                "p{color:#cbd5e1;font-size:.9rem;margin:0 0 1rem;line-height:1.4}"
+                "a{color:#93c5fd;font-weight:600;text-decoration:none}</style></head><body>"
+                "<div class=\"box\"><h1>Evidência indisponível</h1>"
+                "<p>A imagem de evidência solicitada não está disponível (pode ter sido removida "
+                "ou expirada pela política de retenção).</p>"
+                "<a href=\"/\">← Voltar ao painel</a></div></body></html>"
+            )
+            self._send(404, html.encode(), "text/html; charset=utf-8")
+            return
+        self._send(404, "Evidência não encontrada".encode(), "text/plain; charset=utf-8")
 
     def _send_html(self, html: str) -> None:
         self._send(200, html.encode(), "text/html; charset=utf-8")
@@ -1130,6 +1267,7 @@ class DashboardServer:
         get_operation_active: Callable[[], bool] | None = None,
         set_operation_active: Callable[[bool], bool] | None = None,
         get_active_alerts: Callable[[], list[dict[str, object]]] | None = None,
+        get_model_available: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
         self._cfg = cfg
@@ -1140,6 +1278,7 @@ class DashboardServer:
         self._get_operation_active = get_operation_active
         self._set_operation_active = set_operation_active
         self._get_active_alerts = get_active_alerts
+        self._get_model_available = get_model_available
         self._control_token = secrets.token_urlsafe(24)
         self._sse_stop = threading.Event()
         self._mutations_closed = threading.Event()
@@ -1166,6 +1305,8 @@ class DashboardServer:
         get_op = self._get_operation_active
         set_op = self._set_operation_active
         get_alerts = self._get_active_alerts
+        get_model = self._get_model_available
+        started_ts = time.monotonic()
         self._sse_stop = threading.Event()
         self._mutations_closed = threading.Event()
         stop_event = self._sse_stop
@@ -1184,6 +1325,8 @@ class DashboardServer:
             get_operation_active = None if get_op is None else staticmethod(get_op)
             set_operation_active = None if set_op is None else staticmethod(set_op)
             get_active_alerts = None if get_alerts is None else staticmethod(get_alerts)
+            get_model_available = None if get_model is None else staticmethod(get_model)
+            started_at = started_ts
             sse_stop = stop_event
             mutations_closed = mutations_closed_event
             mutations_lock = mutations_lock_obj

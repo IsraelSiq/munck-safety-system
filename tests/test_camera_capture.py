@@ -276,3 +276,35 @@ def test_concurrent_mark_frame_consumed_cannot_override_eof_offline():
 
         assert capture.finished is True
         assert capture.health.online is False
+
+
+def test_mark_frame_consumed_never_moves_last_frame_ts_backwards():
+    capture = CameraCapture(CameraConfig(camera_id="cam_bp", source="video.mp4"))
+    capture._mark_online()
+    before = time.monotonic()
+    capture.mark_frame_consumed(before - 10.0)
+    assert capture.health.last_frame_ts >= before
+    assert capture.health.online is True
+
+
+def test_finite_file_backpressure_does_not_forge_fresh_timestamp(tmp_path):
+    clip = tmp_path / "bp.avi"
+    _write_short_clip(clip, count=6)
+    capture = CameraCapture(
+        CameraConfig(camera_id="cam_bp2", source=str(clip), loop=True),
+        max_queue=1,
+    )
+    capture.start()
+    try:
+        # Wait until queue fills and capture thread blocks on queue.Full (stalled consumer).
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and capture._queue.qsize() < 1:
+            time.sleep(0.02)
+        time.sleep(0.05)
+        t1 = capture.health.last_frame_ts
+        time.sleep(0.25)
+        t2 = capture.health.last_frame_ts
+        assert t1 > 0
+        assert t2 == t1
+    finally:
+        capture.stop()
