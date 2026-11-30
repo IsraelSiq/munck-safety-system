@@ -225,6 +225,7 @@ let eventSource = null;
 let reconnectTimer = null;
 let sseConnected = false;
 let sseWasDisconnected = false;
+let statsInFlight = false;
 let streamEpoch = 0;
 let modelAvailable = true;
 let operationActive = null;
@@ -246,6 +247,31 @@ function formatAlertTarget(track, cam, zone) {
   return 'Pessoa #' + track + (cam ? ' | ' + cam : '') + (zone ? ' | ' + zone : '');
 }
 
+function markAllCamerasDisconnected() {
+  document.querySelectorAll('.cam-card').forEach((card) => {
+    const camId = card.id.startsWith('cam-') ? card.id.slice(4) : '';
+    if (camId) cameraOnline.set(camId, false);
+    card.classList.remove('healthy', 'alarm', 'attention');
+    card.classList.add('offline');
+    const pill = card.querySelector('.cam-pill');
+    const status = card.querySelector('.cam-status');
+    const overlay = card.querySelector('.cam-overlay');
+    if (pill) {
+      pill.textContent = 'Sem conexão';
+      pill.className = 'cam-pill warn';
+    }
+    if (status) {
+      status.textContent = '⚠️ SSE desconectado — quadro congelado';
+      status.className = 'cam-status warn';
+    }
+    if (overlay) {
+      overlay.textContent = 'Conexão perdida — aguardando reconexão…';
+      overlay.classList.add('show');
+    }
+  });
+  renderAlerts();
+}
+
 function setSSEState(state) {
   const pill = document.getElementById('conn-status');
   const banner = document.getElementById('sse-banner');
@@ -258,6 +284,7 @@ function setSSEState(state) {
     pill.textContent = '🔴 SSE desconectado — reconectando…';
     pill.className = 'pill err';
     banner.classList.add('show');
+    markAllCamerasDisconnected();
   } else {
     pill.textContent = '⏳ Conectando SSE…';
     pill.className = 'pill warn';
@@ -590,6 +617,7 @@ function updateCamera(camId, {online, has_frame}) {
     (wasOffline || img.dataset.streamEpoch !== String(streamEpoch))
   ) {
     img.dataset.streamEpoch = String(streamEpoch);
+    img.src = '';
     img.src =
       '/camera/' + encodeURIComponent(camId) + '/stream?r=' + Date.now() + '_' + streamEpoch;
   }
@@ -685,7 +713,11 @@ function updateStats() {
   const s = uptime % 60;
   document.getElementById('s-uptime').textContent =
     (h ? h + 'h ' : '') + (m ? m + 'm ' : '') + s + 's';
-  fetch('/api/summary').then(r => r.json()).then(d => {
+  if (statsInFlight) return;
+  statsInFlight = true;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+  fetch('/api/summary', ctrl ? {signal: ctrl.signal} : undefined).then(r => r.json()).then(d => {
     const i = d.by_kind && d.by_kind['INTRUSION_START'];
     if (i !== undefined) {
       intrusions = i;
@@ -693,8 +725,10 @@ function updateStats() {
     }
     document.getElementById('status').textContent =
       'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
-    d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
-    document.getElementById('s-cameras').textContent = d.cameras_online;
+    if (!sseWasDisconnected) {
+      d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
+      document.getElementById('s-cameras').textContent = d.cameras_online;
+    }
     if (typeof d.uptime_s === 'number') {
       startTime = Date.now() - Math.max(0, Math.floor(d.uptime_s * 1000));
       const up = Math.max(0, Math.floor(d.uptime_s));
@@ -718,6 +752,9 @@ function updateStats() {
     }
   }).catch(() => {
     document.getElementById('status').textContent = 'Servidor indisponível';
+  }).finally(() => {
+    if (timer) clearTimeout(timer);
+    statsInFlight = false;
   });
 }
 
@@ -1091,17 +1128,25 @@ class _Handler(BaseHTTPRequestHandler):
             last_frame_ts = health.last_frame_ts
             published_ts = self.frames.last_published_at(camera_id)
             has_frame = published_ts is not None
-            capture_fresh = (
-                health.online
-                and last_frame_ts > 0
-                and now - last_frame_ts <= self.health_cfg.camera_timeout_s
-            )
-            published_fresh = (
-                published_ts is None
-                or now - published_ts <= self.health_cfg.camera_timeout_s
-            )
+            if has_frame:
+                capture_fresh = (
+                    health.online
+                    and last_frame_ts > 0
+                    and now - last_frame_ts <= self.health_cfg.camera_timeout_s
+                )
+                published_fresh = now - published_ts <= self.health_cfg.camera_timeout_s
+                online = capture_fresh and published_fresh
+            else:
+                online = (
+                    health.online
+                    and last_frame_ts > 0
+                    and (
+                        now - last_frame_ts <= self.health_cfg.camera_timeout_s
+                        or health.online_since > 0
+                    )
+                )
             camera_status[camera_id] = {
-                "online": capture_fresh and published_fresh,
+                "online": online,
                 "has_frame": has_frame,
             }
         return camera_status
@@ -1253,6 +1298,11 @@ class _Handler(BaseHTTPRequestHandler):
 # Servidor
 # ---------------------------------------------------------------------------
 
+class _DashboardHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    allow_reuse_address = True
+
+
 class DashboardServer:
     """Servidor HTTP do dashboard rodando em thread daemon."""
 
@@ -1333,7 +1383,7 @@ class DashboardServer:
             control_token = token
             track_handler = staticmethod(tracker)
 
-        self._server = ThreadingHTTPServer((self._cfg.host, self._cfg.port), Handler)
+        self._server = _DashboardHTTPServer((self._cfg.host, self._cfg.port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(
             target=self._server.serve_forever,

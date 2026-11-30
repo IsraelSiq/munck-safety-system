@@ -230,6 +230,7 @@ def main(argv=None) -> int:
             frame_ready.clear()
             processed_frame = False
             inference_failed = False
+            processed_caps: list[tuple[CameraCapture, float]] = []
             for cap in captures:
                 frame = cap.get_frame(timeout=0)
                 if frame is None:
@@ -264,6 +265,13 @@ def main(argv=None) -> int:
                         dashboard, frame.image, frame.camera_id, detections, cfg
                     )
 
+                # Atualiza o relógio da captura após a inferência e publicação do frame,
+                # evitando penalizar a 1ª câmera pelo tempo de inferência dela própria.
+                if hasattr(cap, "mark_frame_consumed"):
+                    cap.mark_frame_consumed(frame.timestamp)
+                    camera_healths[frame.camera_id] = cap.health
+                    processed_caps.append((cap, frame.timestamp))
+
                 # --- Detecção e monitoramento de EPI ---
                 if ppe_detector is not None and detections:
                     ppe_results = ppe_detector.detect(
@@ -278,6 +286,12 @@ def main(argv=None) -> int:
                 # --- Preview ---
                 if args.show_preview:
                     _render_preview(frame, detections, cfg)
+
+            # Câmeras que acabaram de concluir um frame neste ciclo não devem sofrer
+            # timeout por terem aguardado a inferência sequencial das demais câmeras.
+            for cap, frame_ts in processed_caps:
+                cap.mark_frame_consumed(frame_ts)
+                camera_healths[cap.cfg.camera_id] = cap.health
 
             now = time.monotonic()
 

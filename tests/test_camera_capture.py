@@ -287,6 +287,33 @@ def test_mark_frame_consumed_never_moves_last_frame_ts_backwards():
     assert capture.health.online is True
 
 
+def test_mark_frame_consumed_does_not_resurrect_disconnected_camera():
+    capture = CameraCapture(CameraConfig(camera_id="cam_rtsp", source="rtsp://cam/stream"))
+    capture._mark_online()
+    old_ts = time.monotonic()
+    capture._mark_offline(finished=False)
+    capture.mark_frame_consumed(old_ts)
+    assert capture.health.online is False
+
+
+def test_capture_loop_restores_online_when_frames_resume_on_same_connection(tmp_path):
+    clip = tmp_path / "resume.avi"
+    _write_short_clip(clip, count=5)
+    capture = CameraCapture(CameraConfig(camera_id="cam_resume", source=str(clip), loop=True))
+    capture.start()
+    try:
+        assert capture.get_frame(timeout=3.0) is not None
+        # Simula HealthMonitor marcando offline sem derrubar a conexão OpenCV
+        with capture._health_lock:
+            capture._health.online = False
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not capture.health.online:
+            capture.get_frame(timeout=0.1)
+        assert capture.health.online is True
+    finally:
+        capture.stop()
+
+
 def test_finite_file_backpressure_does_not_forge_fresh_timestamp(tmp_path):
     clip = tmp_path / "bp.avi"
     _write_short_clip(clip, count=6)
