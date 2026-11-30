@@ -299,7 +299,7 @@ def animate_person_loop(
       yaw = math.atan2(vec.y, vec.x)
 
       kf(root, "location", p0, t)
-      kf(root, "rotation_euler", yaw, t, index=2)
+      kf(root, "rotation_euler", yaw, t + 1 if i else t, index=2)
       kf(root, "location", p1, t + dur)
       kf(root, "rotation_euler", yaw, t + dur, index=2)
 
