@@ -105,6 +105,7 @@ class DashboardConfig(BaseModel):
     retention_days: int = Field(30, ge=1)     # retenção de eventos, snapshots e JSONL
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
+    allow_operation_toggle: bool = False      # opt-in explícito (ex.: perfil demo)
 
     @model_validator(mode="after")
     def _loopback_only(self) -> DashboardConfig:

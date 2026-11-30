@@ -13,6 +13,7 @@ Mecanismos:
 """
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -69,24 +70,55 @@ class RulesEngine:
         self._states: dict[str, dict[int, _TrackState]] = {
             z.zone_id: {} for z in self._zones
         }
+        self._lock = threading.RLock()
         self._operation_active: bool = False
 
     @property
     def operation_active(self) -> bool:
-        return self._operation_active
+        with self._lock:
+            return self._operation_active
+
+    def active_alerts(self) -> list[dict[str, object]]:
+        """Retorna snapshot dos alertas N1/N2 ativos no momento."""
+        with self._lock:
+            if not self._operation_active:
+                return []
+            zones_by_id = {z.zone_id: z for z in self._zones}
+            alerts: list[dict[str, object]] = []
+            for zone_id, zone_states in self._states.items():
+                zone = zones_by_id.get(zone_id)
+                if zone is None:
+                    continue
+                kind = (
+                    EventKind.INTRUSION_START.value
+                    if zone.level == ZoneLevel.CRITICAL
+                    else EventKind.ATTENTION_START.value
+                )
+                for tid, state in zone_states.items():
+                    if state.active:
+                        alerts.append({
+                            "kind": kind,
+                            "level": zone.level.value,
+                            "camera_id": zone.camera_id,
+                            "zone_id": zone_id,
+                            "track_id": tid,
+                        })
+            return alerts
 
     @operation_active.setter
     def operation_active(self, value: bool) -> None:
-        if value != self._operation_active:
-            self._operation_active = value
-            kind = EventKind.OPERATION_START if value else EventKind.OPERATION_END
-            self._emit(SafetyEvent(
-                kind=kind, severity=Severity.INFO,
-                camera_id=None, track_id=None, zone_id=None,
-                message="Operacao iniciada." if value else "Operacao encerrada.",
-            ))
-            if not value:
-                self._clear_all_active()
+        with self._lock:
+            if value != self._operation_active:
+                self._operation_active = value
+                kind = EventKind.OPERATION_START if value else EventKind.OPERATION_END
+                self._emit(SafetyEvent(
+                    kind=kind, severity=Severity.INFO,
+                    camera_id=None, track_id=None, zone_id=None,
+                    message="Operacao iniciada." if value else "Operacao encerrada.",
+                ))
+                if not value:
+                    for event in self._clear_all_active():
+                        self._emit(event)
 
     def process(
         self,
@@ -101,43 +133,51 @@ class RulesEngine:
         Retorna {zone_id: track_ids dentro da zona} para reuso por outros
         monitores (EPI), evitando recalcular a geometria.
         """
-        if not self._operation_active:
-            return {}
+        events: list[SafetyEvent] = []
+        with self._lock:
+            if not self._operation_active:
+                return {}
 
-        relevant_zones = [z for z in self._zones if z.camera_id == camera_id]
-        if not relevant_zones:
-            return {}
+            relevant_zones = [z for z in self._zones if z.camera_id == camera_id]
+            if not relevant_zones:
+                return {}
 
-        now = time.monotonic()
-        occupancy: dict[str, set[int]] = {}
+            now = time.monotonic()
+            occupancy: dict[str, set[int]] = {}
 
-        for zone in relevant_zones:
-            poly = self._polygons[zone.zone_id]
-            tracks_in_zone = {
-                d.track_id
-                for d in detections
-                if d.camera_id == camera_id and self._foot_in_zone(d, poly)
-            }
+            for zone in relevant_zones:
+                poly = self._polygons[zone.zone_id]
+                tracks_in_zone = {
+                    d.track_id
+                    for d in detections
+                    if d.camera_id == camera_id and self._foot_in_zone(d, poly)
+                }
 
-            occupancy[zone.zone_id] = tracks_in_zone
-            zone_states = self._states.setdefault(zone.zone_id, {})
+                occupancy[zone.zone_id] = tracks_in_zone
+                zone_states = self._states.setdefault(zone.zone_id, {})
 
-            for tid, state in list(zone_states.items()):
-                if tid in tracks_in_zone:
-                    continue
-                self._handle_exit(state, zone, camera_id, frame)
-                if not state.active and now - state.last_seen_ts > STATE_TTL_S:
-                    del zone_states[tid]
+                for tid, state in list(zone_states.items()):
+                    if tid in tracks_in_zone:
+                        continue
+                    event = self._handle_exit(state, zone, camera_id, frame)
+                    if event is not None:
+                        events.append(event)
+                    if not state.active and now - state.last_seen_ts > STATE_TTL_S:
+                        del zone_states[tid]
 
-            for tid in tracks_in_zone:
-                state = zone_states.get(tid)
-                if state is None:
-                    state = _TrackState(track_id=tid, zone_id=zone.zone_id)
-                    zone_states[tid] = state
-                state.last_seen_ts = now
-                self._handle_entry(state, zone, camera_id, frame)
+                for tid in tracks_in_zone:
+                    state = zone_states.get(tid)
+                    if state is None:
+                        state = _TrackState(track_id=tid, zone_id=zone.zone_id)
+                        zone_states[tid] = state
+                    state.last_seen_ts = now
+                    event = self._handle_entry(state, zone, camera_id, frame)
+                    if event is not None:
+                        events.append(event)
 
-        return occupancy
+            for event in events:
+                self._emit(event)
+            return occupancy
 
     def _handle_entry(
         self,
@@ -145,15 +185,15 @@ class RulesEngine:
         zone: Zone,
         camera_id: str,
         frame: object | None,
-    ) -> None:
+    ) -> SafetyEvent | None:
         state.outside_count = 0
         state.confirm_count += 1
         if state.active:
-            return
+            return None
         if state.confirm_count >= self._cfg.confirmation_frames:
             now = time.monotonic()
             if now - state.last_event_ts < self._cfg.cooldown_s:
-                return
+                return None
             state.active = True
             state.last_event_ts = now
 
@@ -172,14 +212,15 @@ class RulesEngine:
                     f"na zona de monitoramento '{zone.label}' (camera {camera_id})."
                 )
 
-            self._emit(SafetyEvent(
+            return SafetyEvent(
                 kind=kind, severity=severity,
                 camera_id=camera_id,
                 track_id=state.track_id,
                 zone_id=zone.zone_id,
                 message=msg,
                 frame=frame,
-            ))
+            )
+        return None
 
     def _handle_exit(
         self,
@@ -187,10 +228,10 @@ class RulesEngine:
         zone: Zone,
         camera_id: str,
         frame: object | None,
-    ) -> None:
+    ) -> SafetyEvent | None:
         state.confirm_count = 0
         if not state.active:
-            return
+            return None
         state.outside_count += 1
         if state.outside_count >= self._cfg.hysteresis_frames:
             state.active = False
@@ -209,36 +250,48 @@ class RulesEngine:
                     f"saiu da zona '{zone.label}' (camera {camera_id})."
                 )
 
-            self._emit(SafetyEvent(
+            return SafetyEvent(
                 kind=kind, severity=Severity.INFO,
                 camera_id=camera_id,
                 track_id=state.track_id,
                 zone_id=zone.zone_id,
                 message=msg,
                 frame=frame,
-            ))
+            )
+        return None
 
-    def _clear_all_active(self) -> None:
-        """Encerra intrusoes abertas ao fim da operacao, emitindo INTRUSION_END."""
+    def _clear_all_active(self) -> list[SafetyEvent]:
+        """Encerra alertas abertos ao fim da operacao, emitindo *_END por nivel."""
+        events: list[SafetyEvent] = []
         zones_by_id = {z.zone_id: z for z in self._zones}
         for zone_id, zone_states in self._states.items():
             zone = zones_by_id.get(zone_id)
             for state in zone_states.values():
                 if state.active and zone is not None:
-                    self._emit(SafetyEvent(
-                        kind=EventKind.INTRUSION_END,
+                    if zone.level == ZoneLevel.CRITICAL:
+                        kind = EventKind.INTRUSION_END
+                        msg = (
+                            f"Intrusao encerrada: operacao finalizada com pessoa "
+                            f"#{state.track_id} na zona '{zone.label}'."
+                        )
+                    else:
+                        kind = EventKind.ATTENTION_END
+                        msg = (
+                            f"Atencao encerrada: operacao finalizada com pessoa "
+                            f"#{state.track_id} na zona '{zone.label}'."
+                        )
+                    events.append(SafetyEvent(
+                        kind=kind,
                         severity=Severity.INFO,
                         camera_id=zone.camera_id,
                         track_id=state.track_id,
                         zone_id=zone_id,
-                        message=(
-                            f"Intrusao encerrada: operacao finalizada com pessoa "
-                            f"#{state.track_id} na zona '{zone.label}'."
-                        ),
+                        message=msg,
                     ))
                 state.active = False
                 state.confirm_count = 0
                 state.outside_count = 0
+        return events
 
     @staticmethod
     def _foot_in_zone(det: Detection, poly: Polygon) -> bool:

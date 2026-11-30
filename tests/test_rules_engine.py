@@ -62,6 +62,33 @@ class TestOperationState:
         op_ends = [e for e in events if e.kind == EventKind.OPERATION_END]
         assert len(op_ends) == 1
 
+    def test_operacao_encerrada_emite_attention_end_para_zona_n1(self, rules_cfg):
+        n1_zone = ZoneConfig(
+            zone_id="zona_atencao",
+            camera_id="cam_a",
+            label="Atenção",
+            level="attention",
+            points=[
+                {"x": 0.1, "y": 0.1},
+                {"x": 0.9, "y": 0.1},
+                {"x": 0.9, "y": 0.9},
+                {"x": 0.1, "y": 0.9},
+            ],
+        )
+        events: list[SafetyEvent] = []
+        engine = RulesEngine(rules_cfg, [n1_zone], on_event=events.append)
+        engine.operation_active = True
+
+        det = make_detection(foot_x=0.5, foot_y=0.5)
+        process_n_times(engine, [det], "cam_a", rules_cfg.confirmation_frames)
+        assert any(e.kind == EventKind.ATTENTION_START for e in events)
+
+        engine.operation_active = False
+        kinds = [e.kind for e in events]
+        assert EventKind.OPERATION_END in kinds
+        assert EventKind.ATTENTION_END in kinds
+        assert EventKind.INTRUSION_END not in kinds
+
 
 # ---------------------------------------------------------------------------
 # Confirmação temporal
@@ -231,3 +258,56 @@ class TestCameraScope:
 
         intrusions = [e for e in events if e.kind == EventKind.INTRUSION_START]
         assert not intrusions
+
+
+def test_desativar_operacao_concorrente_nao_reordena_intrusion_start(zone_cfg):
+    import threading
+    import time
+
+    rules_cfg = RulesConfig(confirmation_frames=1, hysteresis_frames=2, cooldown_s=0.0)
+    events: list[EventKind] = []
+    entered_emit = threading.Event()
+
+    def on_event(ev: SafetyEvent) -> None:
+        if ev.kind == EventKind.INTRUSION_START:
+            entered_emit.set()
+            time.sleep(0.05)
+        events.append(ev.kind)
+
+    engine = RulesEngine(rules_cfg, [zone_cfg], on_event=on_event)
+    engine.operation_active = True
+    events.clear()
+
+    det = make_detection(foot_x=0.5, foot_y=0.5)
+    t_proc = threading.Thread(target=engine.process, args=([det], "cam_a"))
+    t_proc.start()
+    assert entered_emit.wait(timeout=2)
+
+    t_stop = threading.Thread(target=setattr, args=(engine, "operation_active", False))
+    t_stop.start()
+    t_proc.join(timeout=2)
+    t_stop.join(timeout=2)
+
+    assert events == [
+        EventKind.INTRUSION_START,
+        EventKind.OPERATION_END,
+        EventKind.INTRUSION_END,
+    ]
+
+
+def test_active_alerts_snapshot_reflects_active_zones(rules_cfg, zone_cfg):
+    events: list[SafetyEvent] = []
+    engine = make_engine(rules_cfg, zone_cfg, events)
+    assert engine.active_alerts() == []
+
+    engine.operation_active = True
+    det = make_detection(foot_x=0.5, foot_y=0.5)
+    process_n_times(engine, [det], "cam_a", rules_cfg.confirmation_frames)
+    alerts = engine.active_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == EventKind.INTRUSION_START.value
+    assert alerts[0]["camera_id"] == "cam_a"
+    assert alerts[0]["zone_id"] == zone_cfg.zone_id
+
+    engine.operation_active = False
+    assert engine.active_alerts() == []

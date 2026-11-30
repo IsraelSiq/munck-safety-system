@@ -1,187 +1,203 @@
 # Roteiro de demonstração — POC local do Munck Safety (4 min)
 
-**Objetivo:** com uma única câmera fixa, mostrar como a passagem de uma pessoa
-por dois polígonos aparece no dashboard integrado de `munck_safety.app` →
-`DashboardServer`, em <http://127.0.0.1:8080/>. Não usar o dashboard de
-`munck_safety.web_server`.
+**Objetivo:** mostrar quatro vistas do mesmo cenário sintético no dashboard
+integrado de `munck_safety.app` → `DashboardServer`, em
+<http://127.0.0.1:8080/>. Os MP4s do Blender simulam as quatro câmeras do
+Munck; não há câmeras físicas ligadas.
 
 ## O que NÃO será demonstrado
 
 - Detecção, conformidade ou alertas de **EPI**.
-- Aquisição ou processamento de **quatro câmeras**.
 - Execução ou desempenho no **Jetson**.
+- Aquisição de vídeo de câmeras reais, nem sincronização de hardware.
 - **Prontidão operacional**: não é validação em campo, certificação de
   segurança, comando de parada ou integração com um Munck real.
 
 ## Preparação (fora do cronômetro)
 
-1. Use um ambiente Python do projeto (`python -m pip install -e .`, se
-   necessário), com o peso `yolo11n.pt` disponível e CPU. Use uma webcam fixa
-   (índice `0`) em área controlada, sem máquina em operação, com autorização da
-   pessoa em cena. Marque três posições no chão: fora de N1, dentro de N1 mas
-   fora de N2, e dentro de N2. Use um enquadramento que mostre a pessoa de corpo
-   inteiro nas três posições.
-2. Copie `config/1camera_two_zones.json` para `config/poc-demo-local.json`; na
-   cópia, mude `dashboard.host` para `127.0.0.1` e mantenha a porta `8080`.
-   Ajuste os polígonos ao enquadramento, mantendo N2 dentro de N1 e os IDs
-   `zona_atencao` e `zona_perigo`. O critério é o centro inferior da caixa da
-   pessoa dentro do polígono, não qualquer sobreposição com a caixa.
-   `config/poc-single-camera.json` tem só uma zona e não serve para este roteiro.
-   O servidor não tem autenticação; mantenha o acesso local. [Configuração][cfg],
-   [geometria][geo], [ponto da caixa][foot], [rotas][routes].
-3. Execute da raiz do repositório, com a pessoa fora das zonas. Escolha dois
-   diretórios novos para não misturar históricos ou confundir replay com
-   eventos ao vivo:
+Da raiz do repositório, prepare o ambiente Python do projeto com as
+dependências de `requirements.txt` e o peso `videos/yolo11n.pt`. Coloque
+os quatro anexos nas rotas abaixo. Eles **não estão no Git**; obtenha os
+originais antes do ensaio. Cada clipe tem 640 × 480, 24 fps e 3 min de vídeo.
 
-   ```bash
-   DEMO=artifacts/demo-$(date +%s)
-   python -m munck_safety.app --config config/poc-demo-local.json \
-     --evidence-dir "$DEMO/ativa" --operation-active
-   ```
+| Sufixo do nome original (após `01.36.38`) | Arquivo local | `camera_id` |
+| --- | --- | --- |
+| `.mp4` | `videos/blender/cam_frente_esq.mp4` | `cam_frente_esq` |
+| ` (1).mp4` | `videos/blender/cam_frente_dir.mp4` | `cam_frente_dir` |
+| ` (2).mp4` | `videos/blender/cam_tras_esq.mp4` | `cam_tras_esq` |
+| ` (3).mp4` | `videos/blender/cam_tras_dir.mp4` | `cam_tras_dir` |
 
-   Abra o dashboard e espere **✅ Online** e a imagem de `cam_0` com a caixa
-   verde numerada da pessoa. Abra o SSE em outro terminal **antes** dos
-   movimentos, e deixe o histórico pronto para consulta. Se o modelo não
-   carregar ou não houver caixa com ID, não interprete ausência de alerta como
-   um teste bem-sucedido. [Inicialização][startup], [detector][detector],
-   [vídeo anotado][mjpeg], [cliente][client].
+```bash
+sha256sum --check scripts/blender-4cameras-checksums.txt
+```
 
-   ```bash
-   curl -N http://127.0.0.1:8080/events/stream
-   curl -sS 'http://127.0.0.1:8080/api/events?camera_id=cam_0' | python -m json.tool
-   ```
+Prossiga só se os quatro arquivos retornarem `OK`. Para testar apenas vídeo
+e alertas, use a configuração do repositório:
 
-   Os comandos acima são consultas separadas: o primeiro fica aberto; execute
-   o segundo em outro terminal ou abra a URL no navegador. Se usar vídeo em
-   vez de webcam, passe `--source` com uma fonte cadenciada em tempo real.
-   No SHA verificado, passar o MP4 diretamente pode pular frames e perder
-   transições; prefira uma webcam para conduzir o roteiro no ritmo da fala.
-   Não use os retângulos de `scripts/generate_test_videos.py` como evidência de
-   detecção de pessoas. [Captura][capture],
-   [gerador de retângulos][generator].
+```bash
+DEMO="artifacts/demo-blender-$(date +%s)"
+PYTHONPATH=src .venv/bin/python -m munck_safety.app \
+  --config config/blender_4cameras.json --evidence-dir "$DEMO" --operation-active
+```
+
+**Para a apresentação completa**, antes de iniciar, copie
+`config/blender_4cameras.json` para `config/blender_4cameras.local.json` e
+adicione `"allow_operation_toggle": true` **dentro do objeto `dashboard`**.
+Execute o mesmo comando, trocando apenas o valor de `--config` pela cópia
+local. Não commite essa cópia. Sem o ajuste, o padrão é `false`,
+`/api/summary` retorna `operation_toggleable: false` e os botões não
+aparecem. Mantenha o bind em `127.0.0.1:8080`. Use uma pasta de evidências
+nova por rodada. [Configuração][cfg], [padrão][config-default],
+[inicialização][startup], [controle][toggle].
+
+Deixe o navegador pronto para abrir o dashboard assim que o app subir; os
+clipes começam a ser processados sem esperar o apresentador. Abra o SSE
+em outro terminal e deixe uma aba pronta para consultar o histórico:
+
+```bash
+curl -N http://127.0.0.1:8080/events/stream
+```
+
+[A API de eventos](http://127.0.0.1:8080/api/events) aceita filtros
+`camera_id`, `zone_id` e `kind`. O filtro por câmera exclui os eventos
+globais de operação. Ensaiar no mesmo computador é importante: a leitura
+finita preserva a ordem dos frames de cada MP4, mas não fixa o tempo dos
+alertas no relógio da apresentação. Os tempos abaixo são da **fala**, não
+marcações garantidas dos clipes. [Captura][capture], [laço de detecção][loop],
+[rotas][routes].
 
 ## Demonstração (fala, ação e resultado esperado)
 
-### 0:00–0:40 · Pessoa fora (operação ativa)
+### 0:00–0:25 · Quatro vistas, pessoa fora, operação ativa
 
-**Diga:** “É uma prova de conceito local: uma câmera, dois perímetros, sem
-acionar nenhum equipamento. A pessoa está sendo rastreada, mas está fora dos
-dois perímetros.”
+**Diga:** “São quatro vistas geradas no Blender da mesma cena. O dashboard
+processa os vídeos localmente, sem comandar nenhuma máquina.”
 
-**Faça e mostre:** aponte a caixa verde com `#<id>` e os dois contornos, ambos
-laranja. Em execução nova, o cartão **Intrusões** fica em 0, sem faixa de
-alarme. Não há evento de zona nem snapshot. O histórico pode ter
-`OPERATION_START` (via `--operation-active`), `SYSTEM_READY` e `HEARTBEAT`,
-todos `INFO`, com `camera_id`, `track_id` e `zone_id` nulos; o SSE também
-pode entregar `ping`. **Online** significa conexão SSE, não operação ativa nem
-prontidão. [Operação e regras][operation], [inicialização][startup],
-[saúde][health], [vídeo anotado][mjpeg], [cliente][client].
+**Mostre:** quatro cartões **Saudável**, **Câmeras Online: 4**,
+**SSE conectado** e **Operação ativa**. Quando o detector encontra uma pessoa,
+o vídeo mostra a caixa verde com ID. Os contornos desenhados no vídeo são
+laranja; o piso amarelo/vermelho faz parte da cena do Blender. Com a pessoa
+fora das zonas e sem alertas ativos, não há faixa, evento de zona ou JPEG.
+No início da rodada apareceram `OPERATION_START`, `SYSTEM_READY` e
+`HEARTBEAT` (`INFO`); não são alertas. Se não houver detecção, não
+trate a ausência de alerta como prova de que a pessoa está fora.
+[Inicialização][startup], [detector][detector], [vídeo anotado][mjpeg],
+[saúde][health], [conexão][connection], [câmera][camera].
 
-### 0:40–1:20 · Entrada em N1 (atenção)
+### 0:25–1:40 · N1, N2 e saída conforme os clipes avançam
 
-**Diga:** “O ponto de referência da pessoa entrou no perímetro externo. N1
-registra atenção, não intrusão crítica.”
+**Diga:** “A regra usa o centro inferior da caixa da pessoa e avalia cada
+zona por câmera. Atenção não conta como intrusão; vermelho tem prioridade
+na faixa global.”
 
-**Faça e mostre:** entre apenas em N1 e aguarde o log. Após 3 frames processados
-consecutivos dentro de N1 com o mesmo ID, espere `ATTENTION_START` /
-`WARNING`, `camera_id: cam_0`, `zone_id: zona_atencao`, `track_id: <id>`
-e mensagem iniciada por `Atencao: pessoa #<id>`. A linha aparece no **Log de
-Eventos**, sem faixa amarela, sem mudança no contador de intrusões e sem
-snapshot (`snapshot: null` na API). [Configuração][cfg], [entrada][entry],
-[cliente][client], [snapshot][alarm].
+**Mostre:** acompanhe primeiro o cartão traseiro direito, que foi o primeiro
+a alertar no ensaio, e aponte no log a câmera e a zona de cada evento. Use
+o histórico se a faixa mudar antes de terminar a explicação:
 
-### 1:20–2:10 · Entrada em N2 (intrusão crítica)
+- **N1:** `ATTENTION_START` / `WARNING`, faixa e borda **âmbar**,
+  `⚠️ ATENÇÃO: Pessoa #<id> | <camera_id> | <zone_id>`. Não incrementa
+  **Intrusões** e não salva snapshot.
+- **N2:** `INTRUSION_START` / `CRITICAL`, faixa e borda **vermelhas**,
+  `🚨 INTRUSÃO: Pessoa #<id> | <camera_id> | <zone_id>`. Incrementa
+  **Intrusões** e gera snapshot. O contador registra entradas críticas,
+  não pessoas únicas nem ocupação atual.
+- **Saída:** `ATTENTION_END` em N1 e `INTRUSION_END` em N2, ambos `INFO`,
+  sem novo snapshot. A borda do cartão reflete os alertas que restam nele;
+  a faixa global volta ao âmbar se só restar N1, ou some se não restar
+  alerta. Um alerta de outra câmera pode manter a faixa visível. Não clique
+  em **Reconhecer** durante esta sequência: ele oculta o nível mostrado
+  sem encerrar eventos.
 
-**Diga:** “Agora a pessoa entrou no perímetro interno. Este é o evento crítico;
-além do registro, o sistema guardou uma imagem.”
+A configuração exige 3 frames processados consecutivos para confirmar
+entrada e 5 ausências para confirmar saída, por zona e ID. Há cooldown de
+10 s entre inícios por ID e zona. N1 e N2 são independentes; a ordem varia
+por câmera. A tabela mostra a primeira ocorrência de cada tipo no ensaio,
+não uma sequência obrigatória nem um ID global entre câmeras:
 
-**Faça e mostre:** entre em N2 e aponte imediatamente a faixa **vermelha**
-(`#ef4444`, texto branco), com o texto dinâmico
-`🚨 INTRUSÃO: Pessoa #<id> | cam_0 | zona_perigo`. O cartão da câmera, se
-já renderizado, fica com borda vermelha; **Intrusões** passa a 1 na sessão
-limpa. Após 3 frames processados dentro de N2, SSE e API mostram
-`INTRUSION_START` / `CRITICAL`, `camera_id: cam_0`,
-`zone_id: zona_perigo`, `track_id: <id>` e mensagem iniciada por
-`PERIGO IMINENTE: pessoa #<id>`. N1 continua ocupado: não espere
-`ATTENTION_END` ao entrar em N2.
+| `camera_id` | `zone_id` N1 | `zone_id` N2 | Ordem observada |
+| --- | --- | --- | --- |
+| `cam_frente_esq` | `cam_frente_esq_atencao` | `cam_frente_esq_critica` | N1 entra → N1 sai → N2 entra → N2 sai |
+| `cam_frente_dir` | `cam_frente_dir_atencao` | `cam_frente_dir_critica` | N1 entra → N1 sai → N2 entra → N2 sai |
+| `cam_tras_esq` | `cam_tras_esq_atencao` | `cam_tras_esq_critica` | N1 entra → N1 sai → N2 entra → N2 sai (IDs distintos no ensaio) |
+| `cam_tras_dir` | `cam_tras_dir_atencao` | `cam_tras_dir_critica` | N1 entra → N2 entra → N1 sai → N2 sai |
 
-Em uma segunda aba, consulte
-<http://127.0.0.1:8080/api/events?kind=INTRUSION_START>; copie o valor de
-`snapshot` e abra `http://127.0.0.1:8080/snapshots/<snapshot>`. É um JPEG
-do frame de entrada, **sem** as anotações do MJPEG, salvo como
-`snapshot_<timestamp>_cam_0_INTRUSION_START.jpg` no diretório de evidências.
-Não há link de snapshot no log da tela. [Zonas independentes][operation],
-[entrada][entry], [cliente][client], [faixa][banner], [cores][styles], [rotas][routes],
-[snapshot][alarm], [gravação do JPEG][jpeg], [vídeo anotado][mjpeg].
+[Configuração][cfg], [geometria][geo], [ponto da caixa][foot],
+[regras][operation], [entrada][entry], [saída][exit], [eventos na tela][client],
+[faixa][banner], [cores][styles], [snapshot][alarm].
 
-### 2:10–3:00 · Saída de N2, depois de N1
+### 1:40–2:45 · Evidência por câmera
 
-**Diga:** “A saída é confirmada separadamente em cada zona. Vamos voltar ao
-perímetro externo, aguardar o fim da intrusão e só depois sair dele.”
+**Diga:** “O log mostra o que aconteceu e em qual câmera. A entrada crítica
+também deixa um JPEG para consultar.”
 
-**Faça e mostre:** volte à posição só em N1 e espere 5 frames processados fora
-de N2: `INTRUSION_END` / `INFO` (mensagem `Perigo encerrado: ...`,
-`zone_id: zona_perigo`). Em seguida saia também de N1, permaneça visível e
-aguarde 5 frames fora de N1: `ATTENTION_END` / `INFO` (mensagem
-`Atencao encerrada: ...`, `zone_id: zona_atencao`). Ambos mantêm
-`camera_id: cam_0` e o mesmo ID de rastreamento se o rastreador o conservar.
-Não há novos snapshots; o anterior continua acessível. O contador não é de
-ocupação atual e não volta a zero. A faixa e a borda somem após 10 s da entrada
-crítica ou ao clicar em **Reconhecer**, **não** por causa de `INTRUSION_END`.
-Para repetir uma entrada, respeite o cooldown de 10 s por pessoa/zona após o
-último início. [Configuração][cfg], [entrada][entry], [saída][exit],
-[faixa][banner], [cliente][client], [snapshot][alarm].
+**Mostre:** abra
+<http://127.0.0.1:8080/api/events?camera_id=cam_tras_dir&kind=INTRUSION_START>.
+Compare `id`, `kind`, `severity`, `camera_id`, `zone_id` e
+`track_id` com o SSE. Aponte o filtro por câmera e troque o ID para consultar
+os outros cartões. Copie `snapshot` de uma entrada crítica e abra
+`http://127.0.0.1:8080/snapshots/<snapshot>`. O arquivo
+`snapshot_<timestamp>_<camera_id>_INTRUSION_START.jpg` fica em
+`$DEMO/snapshots/`: é o JPEG do frame da confirmação, sem as anotações
+do MJPEG. O log do dashboard não tem link direto para o JPEG.
+[Publicação][publish], [rotas][routes], [consulta][store],
+[gravação][jpeg], [serviço de snapshots][snapshot-route].
 
-### 3:00–4:00 · Operação inativa (nova execução)
+### 2:45–3:40 · Operação inativa e volta, sem reiniciar
 
-**Diga:** “Neste protótipo, não há chave no dashboard. Vou reiniciar em modo
-inativo. A pessoa continua sendo detectada, mas a regra de zona não gera
-alerta.”
+**Diga:** “Vou pausar as regras de zona sem parar o vídeo nem desconectar
+o dashboard.”
 
-**Faça e mostre:** encerre a execução ativa com Ctrl+C e, no mesmo terminal,
-inicie sem a flag `--operation-active`:
+**Mostre:** na configuração local, clique em **Desativar operação** e aceite
+a confirmação. A tela muda para **Operação inativa (alertas pausados)**;
+`OPERATION_END` / `INFO` entra no log, no SSE e na API. Se houver alertas
+ativos, a desativação emite os `*_END` correspondentes e limpa os destaques.
+Com a operação inativa, os vídeos e a detecção continuam, mas não começam
+novos alertas de zona nem são gerados JPEGs de intrusão. Como a cena é
+gravada, não prometa uma travessia sob demanda durante a pausa.
 
-   ```bash
-   python -m munck_safety.app --config config/poc-demo-local.json \
-     --evidence-dir "$DEMO/inativa"
-   ```
+Clique em **Ativar operação**: a tela volta a **Operação ativa** e
+`OPERATION_START` / `INFO` chega ao vivo. Os dois eventos globais têm
+`camera_id`, `zone_id`, `track_id` e, na API, `snapshot` nulos. O
+botão usa `POST /api/operation` na mesma origem com `X-Dashboard-Token` e
+`{"active":false}` ou `{"active":true}`; a resposta HTTP 200 e
+`GET /api/summary` mostram `operation_active`.
+[Controle][toggle], [API][api-toggle], [resumo][routes],
+[fechamento de alertas][clear], [laço de detecção][loop].
 
-Recarregue a página e reconecte o curl; confirme **✅ Online**, a imagem e
-a caixa da pessoa. Mantenha-a dentro de N2. O dashboard mantém os contornos e a
-detecção, sem faixa vermelha, sem novos eventos de zona e sem snapshot.
-A API pode registrar `SYSTEM_READY` e `HEARTBEAT`, mas não `OPERATION_START`
-nem `OPERATION_END` nesta execução. Não há indicação visual de “operação
-inativa”; o estado é demonstrado pelo comando de partida e pelo contraste nas
-mesmas posições. [Inicialização e parada][startup], [regra inativa][operation],
-[laço de detecção][loop], [cliente][client].
+### 3:40–4:00 · Encerramento
+
+**Diga:** “Vimos quatro vídeos sintéticos, detecção por zona e evidência
+local. Isso não valida sensores, desempenho de campo nem segurança do Munck.”
+
+**Mostre, se houver tempo:** pare o app com Ctrl+C mantendo o navegador
+aberto para ver **SSE desconectado — reconectando…**. Não confunda a faixa
+de conexão com um alerta de câmera ou de zona. Não espere os clipes
+terminarem para encerrar a apresentação. [Parada][stop],
+[conexão][connection], [encerramento SSE][sse-stop].
 
 ## Como ler a evidência e os limites da tela
 
-- SSE em `/events/stream`: o nome de transporte dos registros é
-  `event: event`; o tipo de negócio está em `data.kind`. Ao vivo, o JSON traz
-  `ts` (UTC), `kind`, `severity`, `camera_id`, `track_id`, `zone_id` e
-  `message`, **sem** `id` e `snapshot`. Na conexão, até 200 registros
-  persistidos chegam com `is_replay: true`; um `INTRUSION_START` de replay
-  não dispara a faixa (embora possa marcar a borda de uma câmera já na tela).
-  Conecte antes da entrada para não depender do replay. [Publicação][publish],
-  [transporte e replay][sse], [cliente][client].
-- `GET /api/events` lista os mesmos tipos em `items`, com `id` e
-  `snapshot` (nome de arquivo ou `null`), sem `is_replay`. Use a API e abra
-  o JPEG para comprovar a evidência; não conte com um link no dashboard nem
-  trate um nome isolado como prova de gravação (este SHA não verifica o
-  retorno de `cv2.imwrite`). [Rotas][routes], [consulta][store],
-  [gravação do JPEG][jpeg].
-- Não há faixa de N1, cores distintas por zona no MJPEG ou faixa que acompanha
-  a ocupação em N2. Na saída, mostre o evento em vez de esperar que a faixa
-  reaja. A parada do processo não chama o setter de operação: ele poderia
-  emitir `OPERATION_END` se fosse chamado com `False` após `True`, mas não
-  há botão ou rota para isso no dashboard integrado. Não confundir
-  **Reconhecer** com desativar a operação. O cartão **Câmeras Online** nesta
-  versão conta câmeras reconhecidas com frames já disponíveis, não comprova
-  que continuam transmitindo. A legenda “Aguardando frames…” pode permanecer
-  visível mesmo quando a imagem já chegou. [Vídeo anotado][mjpeg], [faixa][banner],
-  [cartão da câmera][client],
-  [rotas][routes], [operação][operation], [parada][stop], [contadores][stats].
+- **SSE e API:** `/events/stream` usa `event: event`; o tipo está em
+  `data.kind`. O registro ao vivo contém `id`, `ts` (UTC), `kind`,
+  `severity`, `camera_id`, `track_id`, `zone_id` e `message`, sem
+  `snapshot`. Já `GET /api/events` inclui `snapshot` em `items`. O
+  SSE pode repetir até 200 registros com `is_replay: true` no log; a tela
+  sincroniza as faixas atuais via `active_alerts` em `/api/summary`, não
+  pelo replay. [Publicação][publish], [transporte e replay][sse],
+  [cliente][client], [sincronização][sync].
+- **Fim do MP4 ≠ queda de câmera ≠ queda do SSE.** No fim normal do
+  arquivo, o app registra `video_finished` no terminal, não
+  `STREAM_LOST` nem `CAMERA_OFFLINE`. O cartão passa para **Indisponível**
+  com a última imagem congelada e escurecida. O SSE segue conectado;
+  `/api/summary` expõe `camera_status[<camera_id>]` com `online` e
+  `has_frame`, e o contador reflete as câmeras ainda online. Se a fonte
+  nunca entregou frame, o estado é **sem sinal de vídeo**. Uma perda
+  real de stream ou um timeout pode gerar os avisos de saúde, mas não
+  faz parte deste ensaio. Use uma captura do fim dos vídeos se quiser
+  explicar a diferença: nesta CPU os quatro MP4s só terminaram de ser
+  processados em cerca de 11 min. [Captura][capture], [câmera][camera],
+  [estado da câmera][camera-state], [perda da fonte][stream-lost],
+  [saúde][health], [conexão][connection].
 
 ## Retenção, privacidade e encerramento
 
@@ -201,65 +217,70 @@ mesmas posições. [Inicialização e parada][startup], [regra inativa][operatio
   registradas só com o nome do arquivo e o tipo do erro.
 - **Encerramento da rodada:**
   1. Pare o app com Ctrl+C e espere `system_stopped`; o encerramento trunca o
-     WAL. Confirme que `pgrep -f munck_safety.app` não retorna nada.
-  2. Confirme que não restam `events.db-wal` nem `events.db-shm` em `$DEMO/*/`;
+     WAL. Se a operação estiver ativa, o app registra `OPERATION_END` antes
+     de fechar o dashboard. Use o toggle para demonstrar esse evento sem
+     derrubar a conexão. [Parada][stop].
+  2. Confirme que não restam `events.db-wal` nem `events.db-shm` em `$DEMO/`;
      se existirem, há processo com o banco aberto ou houve parada anormal:
      confira o processo antes de apagar.
-  3. Apague a pasta da rodada: `rm -rf -- "$DEMO"` (banco, sidecars, JPGs e
-     JSONL).
+  3. Apague apenas a pasta da rodada (banco, sidecars, JPGs e JSONL).
   4. Apague os `events.csv` baixados e qualquer captura, cópia ou gravação feita
      durante a demonstração.
-  5. Guarde o clipe passado em `--source` fora de `$DEMO`; a limpeza do app
-     nunca o toca. Mantenha ou apague conforme a autorização de uso.
+  5. Os quatro clipes de entrada ficam fora de `$DEMO`; a limpeza da sessão
+     não os apaga.
 
-## Verificação na main
+## Verificação do ensaio
 
-SHA: `f4d3b8a14703170a42cb0bb3a244fc6acfe2f6c7`.
+Código executado: `0f4435e`, incluindo `main` `92d9de4` ([PR #36][blender])
+e o head do [PR #34][phase3] `048337d`. Não é uma verificação pós-merge do #34.
 
-**Ensaio executado:** aplicação e modelo `yolo11n.pt` reais, em CPU, sem mocks
-ou injeção de eventos. Como não havia webcam no ambiente, a única fonte foi
-um MJPEG local a 8 fps, com o recorte de uma pessoa da foto de exemplo
-`bus.jpg` da Ultralytics deslocado em frente à câmera simulada. Os polígonos
-foram ajustados a esse quadro, preservando os IDs e as regras. Não equivale
-a validar vídeo de campo, webcam física ou áudio.
+- Os quatro hashes bateram. Com a configuração original, os quatro cartões
+  ficaram online e a API confirmou que o controle de operação não estava
+  habilitado.
+- Com a cópia local e YOLO11n em CPU, sem injetar eventos, foram vistos
+  N1 âmbar, N2 vermelho e faixa limpa na saída. Em cerca de 77 s, o SSE
+  ao vivo e a API registraram os quatro tipos de evento de zona nas
+  quatro câmeras. Um snapshot de N2 de cada câmera retornou
+  `HTTP 200 image/jpeg`; as entradas de N1 e as saídas verificadas não
+  tinham snapshot.
+- Ambos os cliques retornaram HTTP 200, com `OPERATION_END` e
+  `OPERATION_START` no SSE/API e zero eventos de zona entre eles. O
+  ensaio desativou sem alertas ativos; o fechamento de alertas pendentes
+  foi conferido no código. Ao fim dos arquivos, os cartões ficaram
+  indisponíveis com SSE conectado; o Ctrl+C desconectou o SSE.
 
-| Passo | Observado no ensaio |
-| --- | --- |
-| Fora, ativa | `cam_0` apareceu no resumo; antes da entrada, somente `OPERATION_START`, `SYSTEM_READY` e `HEARTBEAT`, sem evento de zona. |
-| N1 | SSE ao vivo + API: `ATTENTION_START` / `WARNING`, ID 1; sem JPEG de N1. |
-| N2 | SSE ao vivo + API: `INTRUSION_START` / `CRITICAL`, mesmo ID; faixa vermelha, borda e contador 1 vistos no navegador. O único snapshot retornou HTTP 200 e `image/jpeg`. |
-| Saída | SSE ao vivo + API: `INTRUSION_END`, depois `ATTENTION_END`, ambos `INFO`; sem novos JPEGs. No navegador após as duas saídas, a faixa já tinha sumido e o contador continuava em 1. |
-| Inativa | Nova execução, pessoa enquadrada em N2 e rastreada no navegador, sem faixa e com contador 0. SSE + API: apenas `SYSTEM_READY` e `HEARTBEAT`; nenhum JPEG. A parada da execução ativa não registrou `OPERATION_END`. |
-
-**Limite observado com arquivo:** a leitura direta do MP4 com a mesma
-trajetória chegou a `video_finished` sem registrar as transições de zona.
-Para o ensaio acima foi necessário cadenciar a fonte. A contagem exata de
-frames, o cooldown, o comportamento do botão **Reconhecer** e as regras de
-exibição no replay foram conferidos no código, não medidos separadamente no
-ensaio. [Captura][capture], [entrada][entry], [saída][exit], [faixa][banner],
-[cliente][client].
-
-[cfg]: ../config/1camera_two_zones.json#L20-L87
-[geo]: ../src/munck_safety/rules/engine.py#L238-L241
+[cfg]: ../config/blender_4cameras.json#L1-L178
+[config-default]: ../src/munck_safety/config.py#L100-L110
+[geo]: ../src/munck_safety/rules/engine.py#L292-L294
 [foot]: ../src/munck_safety/models.py#L69-L97
-[startup]: ../src/munck_safety/app.py#L50-L186
-[detector]: ../src/munck_safety/detector/person_detector.py#L78-L121
-[mjpeg]: ../src/munck_safety/app.py#L268-L290
-[client]: ../src/munck_safety/dashboard/server.py#L115-L180
-[routes]: ../src/munck_safety/dashboard/server.py#L318-L361
-[capture]: ../src/munck_safety/camera/capture.py#L72-L128
-[generator]: ../scripts/generate_test_videos.py#L7-L56
-[operation]: ../src/munck_safety/rules/engine.py#L67-L135
-[health]: ../src/munck_safety/utils/health.py#L88-L95
-[entry]: ../src/munck_safety/rules/engine.py#L137-L177
-[exit]: ../src/munck_safety/rules/engine.py#L179-L214
-[banner]: ../src/munck_safety/dashboard/server.py#L182-L195
-[styles]: ../src/munck_safety/dashboard/server.py#L54-L78
-[alarm]: ../src/munck_safety/alarm/manager.py#L22-L57
-[jpeg]: ../src/munck_safety/alarm/manager.py#L106-L120
-[loop]: ../src/munck_safety/app.py#L197-L218
-[publish]: ../src/munck_safety/app.py#L99-L119
-[sse]: ../src/munck_safety/dashboard/server.py#L390-L424
-[store]: ../src/munck_safety/dashboard/store.py#L105-L151
-[stop]: ../src/munck_safety/app.py#L235-L265
-[stats]: ../src/munck_safety/dashboard/server.py#L197-L218
+[startup]: ../src/munck_safety/app.py#L55-L200
+[detector]: ../src/munck_safety/detector/person_detector.py#L67-L116
+[mjpeg]: ../src/munck_safety/app.py#L325-L349
+[client]: ../src/munck_safety/dashboard/server.py#L408-L461
+[routes]: ../src/munck_safety/dashboard/server.py#L796-L848
+[capture]: ../src/munck_safety/camera/capture.py#L78-L145
+[operation]: ../src/munck_safety/rules/engine.py#L104-L175
+[health]: ../src/munck_safety/utils/health.py#L45-L95
+[entry]: ../src/munck_safety/rules/engine.py#L177-L218
+[exit]: ../src/munck_safety/rules/engine.py#L220-L256
+[banner]: ../src/munck_safety/dashboard/server.py#L355-L406
+[styles]: ../src/munck_safety/dashboard/server.py#L87-L108
+[alarm]: ../src/munck_safety/alarm/manager.py#L28-L36
+[jpeg]: ../src/munck_safety/alarm/manager.py#L179-L196
+[loop]: ../src/munck_safety/app.py#L221-L251
+[publish]: ../src/munck_safety/app.py#L108-L121
+[sse]: ../src/munck_safety/dashboard/server.py#L1003-L1046
+[store]: ../src/munck_safety/dashboard/store.py#L124-L170
+[stop]: ../src/munck_safety/app.py#L293-L312
+[toggle]: ../src/munck_safety/dashboard/server.py#L280-L342
+[api-toggle]: ../src/munck_safety/dashboard/server.py#L856-L938
+[clear]: ../src/munck_safety/rules/engine.py#L258-L289
+[connection]: ../src/munck_safety/dashboard/server.py#L229-L278
+[camera]: ../src/munck_safety/dashboard/server.py#L463-L537
+[camera-state]: ../src/munck_safety/dashboard/server.py#L964-L978
+[stream-lost]: ../src/munck_safety/app.py#L182-L189
+[sse-stop]: ../src/munck_safety/dashboard/server.py#L1218-L1244
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1055-L1075
+[sync]: ../src/munck_safety/dashboard/server.py#L560-L619
+[phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
+[blender]: https://github.com/IsraelSiq/munck-safety-system/pull/36
