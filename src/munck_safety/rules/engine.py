@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from shapely.geometry import Point, Polygon
 
@@ -39,11 +39,11 @@ EventCallback = Callable[[SafetyEvent], None]
 class _TrackState:
     track_id: int
     zone_id: str
+    last_seen_ts: float
     confirm_count: int = 0
     outside_count: int = 0
     active: bool = False
-    last_event_ts: float = 0.0
-    last_seen_ts: float = field(default_factory=time.monotonic)
+    last_event_ts: float | None = None
 
 
 # Tempo sem ver um track (sem intrusao ativa) antes de descartar seu estado.
@@ -58,9 +58,12 @@ class RulesEngine:
         cfg: RulesConfig,
         zones: list[ZoneConfig],
         on_event: EventCallback | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cfg = cfg
         self._on_event = on_event
+        self._clock = clock
         self._zones: list[Zone] = self._build_zones(zones)
         self._polygons: dict[str, Polygon] = {
             z.zone_id: Polygon(z.points) for z in self._zones
@@ -108,7 +111,7 @@ class RulesEngine:
         if not relevant_zones:
             return {}
 
-        now = time.monotonic()
+        now = self._clock()
         occupancy: dict[str, set[int]] = {}
 
         for zone in relevant_zones:
@@ -132,10 +135,10 @@ class RulesEngine:
             for tid in tracks_in_zone:
                 state = zone_states.get(tid)
                 if state is None:
-                    state = _TrackState(track_id=tid, zone_id=zone.zone_id)
+                    state = _TrackState(track_id=tid, zone_id=zone.zone_id, last_seen_ts=now)
                     zone_states[tid] = state
                 state.last_seen_ts = now
-                self._handle_entry(state, zone, camera_id, frame)
+                self._handle_entry(state, zone, camera_id, frame, now)
 
         return occupancy
 
@@ -145,14 +148,14 @@ class RulesEngine:
         zone: Zone,
         camera_id: str,
         frame: object | None,
+        now: float,
     ) -> None:
         state.outside_count = 0
         state.confirm_count += 1
         if state.active:
             return
         if state.confirm_count >= self._cfg.confirmation_frames:
-            now = time.monotonic()
-            if now - state.last_event_ts < self._cfg.cooldown_s:
+            if state.last_event_ts is not None and now - state.last_event_ts < self._cfg.cooldown_s:
                 return
             state.active = True
             state.last_event_ts = now

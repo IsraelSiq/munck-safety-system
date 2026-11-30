@@ -31,11 +31,14 @@ class PersonDetector:
         iou: float = 0.5,
         device: str = "cpu",
         person_class_id: int = 0,
+        *,
+        imgsz: int | None = None,
     ) -> None:
         self._conf = confidence
         self._iou = iou
         self._device = device
         self._cls = person_class_id
+        self._imgsz = imgsz
         self._model_path = model_path
         self._model = self._load_model(model_path)
         self._models: dict[str, object | None] = {}
@@ -99,6 +102,7 @@ class PersonDetector:
             tracker="bytetrack.yaml",
             persist=True,
             verbose=False,
+            **({"imgsz": self._imgsz} if self._imgsz is not None else {}),
         )
 
         detections: list[Detection] = []
