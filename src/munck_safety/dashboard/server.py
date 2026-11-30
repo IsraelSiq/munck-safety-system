@@ -725,8 +725,10 @@ function updateStats() {
     }
     document.getElementById('status').textContent =
       'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
-    d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
-    document.getElementById('s-cameras').textContent = d.cameras_online;
+    if (!sseWasDisconnected) {
+      d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
+      document.getElementById('s-cameras').textContent = d.cameras_online;
+    }
     if (typeof d.uptime_s === 'number') {
       startTime = Date.now() - Math.max(0, Math.floor(d.uptime_s * 1000));
       const up = Math.max(0, Math.floor(d.uptime_s));
