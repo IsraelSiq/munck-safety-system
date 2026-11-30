@@ -83,13 +83,12 @@ class CameraCapture:
             return self._finished
 
     def mark_frame_consumed(self, timestamp: float) -> None:
-        """Atualiza timestamp do frame e só marca online se a captura não encerrou."""
+        """Atualiza timestamp do frame somente enquanto a captura estiver online."""
         now = time.monotonic()
         with self._health_lock:
-            if self._finished:
+            if self._finished or not self._health.online:
                 return
             self._health.last_frame_ts = max(self._health.last_frame_ts, timestamp, now)
-            self._health.online = True
 
     def _run(self) -> None:
         source = self._parse_source(self.cfg.source)
