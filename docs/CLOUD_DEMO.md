@@ -9,8 +9,6 @@ desenvolvimento Werkzeug, sem autenticação. A porta é 5000 e o bind padrão
 é `127.0.0.1`. Se `MUNCK_WEB_HOST` for definido como `0.0.0.0`, escuta
 em todas as interfaces em `0.0.0.0:5000`; não faça isso na demonstração.
 
-> **Rascunho — status aguardando aceite do QA.**
-
 O código legado em `src/munck_safety/web_server.py` serve `dashboard/index.html`,
 uma página HTML/JS que conecta o Socket.IO explicitamente a
 `http://localhost:5000`. O repositório não contém app React nem configuração

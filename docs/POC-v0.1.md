@@ -3,8 +3,6 @@
 > POC local de demonstração com uma câmera (v0.2.0), no dashboard integrado em
 > `127.0.0.1:8080`.
 >
-> **Rascunho — comandos e status aguardam aceite do QA.**
-
 ## Objetivo e limites
 
 Demonstrar a regra central da Fase 1 sem conectar o sistema ao Munck: com a

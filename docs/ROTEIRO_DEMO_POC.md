@@ -170,10 +170,10 @@ botão usa `POST /api/operation` na mesma origem com `X-Dashboard-Token` e
 **Diga:** “Vimos quatro vídeos sintéticos, detecção por zona e evidência
 local. Isso não valida sensores, desempenho de campo nem segurança do Munck.”
 
-**Mostre, se houver tempo:** pare o app com Ctrl+C mantendo o navegador
-aberto para ver **SSE desconectado — reconectando…**. Não confunda a faixa
-de conexão com um alerta de câmera ou de zona. Encerre no tempo previsto:
-os clipes se repetem até parar o app. [Parada][stop],
+**Encerre com Ctrl+C:** os clipes se repetem até parar o app. Se mantiver
+a aba aberta, mostre a faixa de SSE e os cartões **Sem conexão**, não o
+contador como indicação de disponibilidade. A desconexão é opcional e não
+faz parte da apresentação nominal aprovada. [Parada][stop],
 [conexão][connection], [encerramento SSE][sse-stop].
 
 ## Como ler a evidência e os limites da tela
@@ -198,13 +198,18 @@ os clipes se repetem até parar o app. [Parada][stop],
   **Saudável** indica vídeo disponível; **Aguardando** indica captura
   online sem primeiro frame; **Indisponível** mostra a última imagem
   escurecida e congelada quando há frame, ou **sem sinal de vídeo**
-  quando não há. O contador **Câmeras Online** acompanha `cameras_online`.
+  quando não há. Com o SSE conectado, o contador **CÂMERAS ONLINE**
+  acompanha `cameras_online` no resumo HTTP.
   Um JPEG vencido também torna o cartão indisponível, mesmo com captura
   ativa. Um alerta pendente dessa câmera pode aparecer como **Último
   estado conhecido**, sem borda de alerta ao vivo.
   Uma perda de stream ou um timeout pode gerar `STREAM_LOST` ou
   `CAMERA_OFFLINE` sem derrubar o SSE. A faixa **SSE desconectado —
   reconectando…** indica perda da conexão de eventos, não de um clipe.
+  Nessa condição, os cartões exibem **SSE desconectado — quadro congelado**
+  sem indicação de vídeo ao vivo. **Limitação conhecida:** o contador
+  mantém o último valor sem avisar que está desatualizado. Na reconexão,
+  a página reabre os MJPEG das câmeras disponíveis sem recarga manual.
   [Câmera][camera], [resumo][routes], [estado da câmera][camera-state],
   [perda da fonte][stream-lost], [saúde][health], [conexão][connection].
 - **Modelo e tempo ativo.** A operação pode aparecer como degradada se
@@ -242,7 +247,32 @@ os clipes se repetem até parar o app. [Parada][stop],
   5. Os quatro clipes de entrada ficam fora de `$DEMO`; a limpeza da sessão
      não os apaga.
 
-## Registro histórico do ensaio
+## Ensaio aprovado pelo QA
+
+O relatório da Fase 4 registra o reteste em Chromium sobre a `main`
+`0e6ea1e`, após o [PR #47][qa-fixes], com o comando deste roteiro e os
+quatro MP4s verificados. O QA aprovou a sequência nominal da POC local
+de demonstração:
+
+- As quatro vistas permaneceram disponíveis por mais de 15 minutos,
+  incluindo a volta dos quatro MP4s, sem `CAMERA_OFFLINE` ou `STREAM_LOST`
+  na janela observada. Isso não garante estabilidade sob outras cargas.
+- Na passagem verificada da câmera traseira direita, N1 precedeu N2,
+  com início e fim para cada zona. Consultas filtradas e paginadas ao
+  histórico e a abertura do JPG de um evento N2 funcionaram com o
+  painel aberto.
+- Pausar encerrou alertas ativos sem interromper vídeo ou SSE. No
+  intervalo observado da pausa não houve novos inícios de zona nem
+  novos JPGs; a retomada voltou a gerar alertas sem reiniciar.
+- Em um teste separado, os cartões indicaram a perda do SSE e os
+  vídeos voltaram na mesma aba após a reconexão. O contador manteve
+  o último valor sem aviso próprio; esse trecho não foi aprovado como
+  demonstração de contagem em tempo real.
+
+O aceite vale para os vídeos sintéticos locais. Não é resultado do
+benchmark nem validação de segurança, de campo ou de produção.
+
+## Registro histórico do ensaio anterior
 
 Código executado: `main` `4204f4472105849272833657f0af16d90c4c523a`,
 com os [PRs #34][phase3], [#36][blender] e [#38][blender-loop].
@@ -272,33 +302,34 @@ As observações abaixo são dessa rodada, não resultados finais do
 [foot]: ../src/munck_safety/models.py#L73-L100
 [startup]: ../src/munck_safety/app.py#L77-L210
 [detector]: ../src/munck_safety/detector/person_detector.py#L76-L134
-[mjpeg]: ../src/munck_safety/app.py#L339-L369
-[client]: ../src/munck_safety/dashboard/server.py#L473-L535
-[routes]: ../src/munck_safety/dashboard/server.py#L917-L972
-[capture]: ../src/munck_safety/camera/capture.py#L94-L163
+[mjpeg]: ../src/munck_safety/app.py#L353-L383
+[client]: ../src/munck_safety/dashboard/server.py#L500-L563
+[routes]: ../src/munck_safety/dashboard/server.py#L954-L1015
+[capture]: ../src/munck_safety/camera/capture.py#L93-L164
 [operation]: ../src/munck_safety/rules/engine.py#L113-L184
 [health]: ../src/munck_safety/utils/health.py#L53-L118
 [entry]: ../src/munck_safety/rules/engine.py#L186-L227
 [exit]: ../src/munck_safety/rules/engine.py#L229-L265
-[banner]: ../src/munck_safety/dashboard/server.py#L390-L471
+[banner]: ../src/munck_safety/dashboard/server.py#L417-L490
 [styles]: ../src/munck_safety/dashboard/server.py#L92-L119
 [alarm]: ../src/munck_safety/alarm/manager.py#L31-L36
 [jpeg]: ../src/munck_safety/alarm/manager.py#L178-L195
-[loop]: ../src/munck_safety/app.py#L229-L276
+[loop]: ../src/munck_safety/app.py#L229-L295
 [publish]: ../src/munck_safety/app.py#L107-L120
-[sse]: ../src/munck_safety/dashboard/server.py#L1133-L1175
+[sse]: ../src/munck_safety/dashboard/server.py#L1178-L1221
 [store]: ../src/munck_safety/dashboard/store.py#L145-L193
-[stop]: ../src/munck_safety/app.py#L307-L327
-[toggle]: ../src/munck_safety/dashboard/server.py#L305-L377
-[api-toggle]: ../src/munck_safety/dashboard/server.py#L979-L1061
+[stop]: ../src/munck_safety/app.py#L319-L341
+[toggle]: ../src/munck_safety/dashboard/server.py#L332-L404
+[api-toggle]: ../src/munck_safety/dashboard/server.py#L1016-L1098
 [clear]: ../src/munck_safety/rules/engine.py#L267-L298
-[connection]: ../src/munck_safety/dashboard/server.py#L249-L303
-[camera]: ../src/munck_safety/dashboard/server.py#L537-L627
-[camera-state]: ../src/munck_safety/dashboard/server.py#L1087-L1108
+[connection]: ../src/munck_safety/dashboard/server.py#L250-L330
+[camera]: ../src/munck_safety/dashboard/server.py#L564-L655
+[camera-state]: ../src/munck_safety/dashboard/server.py#L1124-L1152
 [stream-lost]: ../src/munck_safety/app.py#L189-L197
-[sse-stop]: ../src/munck_safety/dashboard/server.py#L1369-L1400
-[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1184-L1222
-[sync]: ../src/munck_safety/dashboard/server.py#L650-L724
+[sse-stop]: ../src/munck_safety/dashboard/server.py#L1419-L1450
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1229-L1270
+[sync]: ../src/munck_safety/dashboard/server.py#L678-L759
 [phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
 [blender]: https://github.com/IsraelSiq/munck-safety-system/pull/36
 [blender-loop]: https://github.com/IsraelSiq/munck-safety-system/pull/38
+[qa-fixes]: https://github.com/IsraelSiq/munck-safety-system/pull/47

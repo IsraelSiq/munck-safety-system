@@ -5,17 +5,19 @@ detecção de pessoas em CPU e o dashboard integrado em `127.0.0.1:8080`.
 As zonas são ilustrativas, sem calibração de campo. Não use para segurança
 operacional. EPI, alarmes sonoros e câmeras reais não fazem parte deste perfil.
 
-> **Rascunho — comandos e status aguardam aceite do QA.**
-
 **Não inicie o legado `web_server.py`.** Ele usa a porta 5000, sem
 autenticação, e pode escutar em `0.0.0.0:5000` se configurado para todas
 as interfaces. Use só o dashboard integrado na porta 8080.
 
 ## Instalar e executar
 
-Em Linux x86_64 (Ubuntu 24.04), use Python 3.12, Git, Bash, curl, sha256sum e
+Em Linux x86_64, use Python 3.12, Git, Bash, curl, sha256sum e
 [uv 0.13.10](https://docs.astral.sh/uv/getting-started/installation/). Não é
 necessário Docker, GPU ou uma sessão gráfica.
+
+O QA conferiu o instalador em Ubuntu 22.04.5 LTS para preparar o ensaio
+de quatro câmeras. O comando com `config/demo.json` abaixo é da demo
+auxiliar, não o comando aprovado nesse ensaio.
 
 Na raiz de um clone do repositório:
 
@@ -59,7 +61,8 @@ O instalador não baixa os quatro MP4s do Blender. Para esse perfil, obtenha
 os originais com a equipe, salve-os em `videos/blender/` e confira
 `sha256sum --check scripts/blender-4cameras-checksums.txt` na raiz do clone.
 Só inicie o app depois que os quatro passarem na verificação. Veja o
-[roteiro de quatro câmeras](ROTEIRO_DEMO_POC.md).
+[roteiro de quatro câmeras](ROTEIRO_DEMO_POC.md) para executar o perfil
+ensaiado pelo QA.
 
 ## Preview e calibração (opcionais, com interface gráfica)
 
