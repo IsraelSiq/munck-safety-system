@@ -151,7 +151,9 @@ def main() -> None:
                 break
             try:
                 _reply(store.dispatch(operation, args))
-            except (sqlite3.Error, ValueError) as exc:
+            except Exception as exc:
+                if conn.in_transaction:
+                    conn.rollback()
                 _reply(error=exc)
     except (OSError, sqlite3.Error) as exc:
         _reply(error=exc)

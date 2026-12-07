@@ -930,6 +930,16 @@ def test_sqlite_worker_pins_runtime_queries_after_location_check(sqlite_worker_r
         assert operations == ["save", "save", "purge_old", "checkpoint_wal", "query"]
 
 
+def test_sqlite_worker_survives_pagination_overflow(sqlite_worker_roots):
+    root, _, _ = sqlite_worker_roots
+    with closing(EventStore(str(root / "events.db"))) as store:
+        with pytest.raises(OverflowError):
+            store.query(page=10**20)
+        assert store._connection._process.poll() is None
+        assert store.save(_event(camera_id="after overflow")) > 0
+        assert [item["camera_id"] for item in store.query()["items"]] == ["after overflow"]
+
+
 def test_sqlite_worker_close_cleans_only_pinned_directory(sqlite_worker_roots):
     root, foreign, parked = sqlite_worker_roots
     name = "events.db"

@@ -37,7 +37,7 @@ _ERRORS = {
     cls.__name__: cls for cls in (
         sqlite3.OperationalError, sqlite3.IntegrityError, sqlite3.ProgrammingError,
         sqlite3.DatabaseError, sqlite3.DataError, sqlite3.InterfaceError, ValueError,
-        VFSUnavailable,
+        OverflowError, TypeError, VFSUnavailable,
     )
 }
 
