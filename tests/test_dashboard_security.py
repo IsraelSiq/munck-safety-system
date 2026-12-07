@@ -575,10 +575,10 @@ def test_retention_isolates_backend_failures(tmp_path, quiet_alarm, monkeypatch,
         monkeypatch.setattr(os, "unlink", deny_snapshot)
         warning = "snapshot_purge_failed"
     else:
-        def deny_replacement(source, destination):
-            assert Path(source).parent == tmp_path
-            assert Path(source).read_bytes() == original.splitlines(keepends=True)[1]
-            assert destination == path
+        def deny_replacement(source, destination, **_):
+            assert (tmp_path / source).parent == tmp_path
+            assert (tmp_path / source).read_bytes() == original.splitlines(keepends=True)[1]
+            assert tmp_path / destination == path
             raise PermissionError("log bloqueado")
 
         monkeypatch.setattr(os, "replace", deny_replacement)
@@ -656,7 +656,114 @@ def test_s2_s6_snapshot_legado_na_raiz_e_migrado(dashboard, quiet_alarm):
     resp, body = _request(cfg, f"/snapshots/{name}")
     assert resp.status == 200 and body == b"\xff\xd8\xfflegado"
     alarm.purge_older_than(time.time() - 7 * 86400)
-    assert not (artifacts / "snapshots" / name).exists()
+    assert (artifacts / "snapshots" / name).exists()
+
+
+def test_snapshot_retention_prefers_sqlite_and_preserves_shared_live_references(dashboard):
+    from munck_safety.app import _purge_expired
+
+    _, cfg, store, alarm, artifacts = dashboard
+    now = time.time()
+    old = now - 10 * 86400
+    alive = "snapshot_linked_alive.jpg"
+    expired = "snapshot_linked_expired.jpg"
+    shared = "snapshot_linked_shared.jpg"
+    orphan = "snapshot_old_orphan.jpg"
+    new_orphan = "snapshot_new_orphan.jpg"
+    snaps = artifacts / "snapshots"
+    for name, mtime in [(alive, old), (expired, now), (shared, old),
+                        (orphan, old), (new_orphan, now)]:
+        (snaps / name).write_bytes(b"\xff\xd8\xff")
+        _backdate(snaps / name, mtime)
+    for name, ts in [(alive, now), (expired, old), (shared, now), (shared, old)]:
+        store.save(_event(timestamp=ts), snapshot_path=name)
+
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert {p.name for p in snaps.iterdir()} == {alive, shared, new_orphan}
+    assert _request(cfg, f"/snapshots/{alive}")[0].status == 200
+    assert _request(cfg, f"/snapshots/{shared}")[0].status == 200
+    assert _request(cfg, f"/snapshots/{expired}")[0].status == 404
+
+
+@pytest.mark.parametrize("dir_fd_ok", [True, False])
+@pytest.mark.parametrize("redirect", ["artifacts", "snapshots"])
+def test_evidence_operations_refuse_redirected_roots(
+    tmp_path, quiet_alarm, monkeypatch, dir_fd_ok, redirect,
+):
+    import munck_safety.alarm.manager as manager
+    from munck_safety.app import _purge_expired
+
+    if dir_fd_ok and not manager._DIR_FD_OK:
+        pytest.skip("dir_fd indisponível")
+    monkeypatch.setattr(manager, "_DIR_FD_OK", dir_fd_ok)
+    root = tmp_path / "artifacts"
+    outside = tmp_path / "outside"
+    moved = tmp_path / "original"
+    root_store = EventStore(str(root / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(root)), root_store)
+    outside_store = EventStore(str(outside / "events.db"))
+    other_alarm = AlarmManager(AlarmConfig(artifacts_dir=str(outside)), outside_store)
+    other_alarm.handle(_event(timestamp=3600))
+    outside_snap, = (outside / "snapshots").glob("*.jpg")
+    _backdate(outside_snap, 3600)
+    outside_legacy = outside / "snapshot_outside_legacy.jpg"
+    outside_legacy.write_bytes(b"\xff\xd8\xfflegacy")
+    root_legacy = root / outside_legacy.name
+    root_legacy.write_bytes(b"\xff\xd8\xffroot")
+    outside_log = (outside / "events.jsonl").read_bytes()
+    replaced = root if redirect == "artifacts" else root / "snapshots"
+    destination = outside if redirect == "artifacts" else outside / "snapshots"
+    replaced.rename(moved)
+    replaced.symlink_to(destination, target_is_directory=True)
+
+    _purge_expired(root_store, alarm, retention_days=7)
+    alarm._adopt_legacy_snapshots()
+    result = alarm.handle(_event())
+    root_store.close()
+
+    assert set((outside / "snapshots").iterdir()) == {outside_snap}
+    assert outside_legacy.read_bytes() == b"\xff\xd8\xfflegacy"
+    assert (outside / "events.jsonl").read_bytes() == outside_log
+    with outside_store._ro_conn() as conn:
+        assert conn.execute("SELECT ts FROM events").fetchall() == [(3600.0,)]
+    if redirect == "artifacts":
+        assert result is None
+        assert (moved / root_legacy.name).read_bytes() == b"\xff\xd8\xffroot"
+        assert not (moved / "events.jsonl").exists()
+    else:
+        assert result is not None
+        assert root_legacy.read_bytes() == b"\xff\xd8\xffroot"
+        assert (root / "events.jsonl").exists()
+
+
+@pytest.mark.parametrize("dir_fd_ok", [True, False])
+def test_snapshot_replaced_after_stat_is_not_deleted(tmp_path, quiet_alarm, monkeypatch, dir_fd_ok):
+    import munck_safety.alarm.manager as manager
+
+    if dir_fd_ok and not manager._DIR_FD_OK:
+        pytest.skip("dir_fd indisponível")
+    monkeypatch.setattr(manager, "_DIR_FD_OK", dir_fd_ok)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    snapshots = tmp_path / "snapshots"
+    candidate = snapshots / "snapshot_candidate.jpg"
+    candidate.write_bytes(b"\xff\xd8\xffold")
+    _backdate(candidate, 3600)
+    incoming = tmp_path / "incoming.jpg"
+    incoming.write_bytes(b"\xff\xd8\xffreplacement")
+    rename = os.rename
+
+    def replace_after_stat(source, destination, **kwargs):
+        if Path(source).name == candidate.name:
+            rename(incoming, candidate)
+        return rename(source, destination, **kwargs)
+
+    monkeypatch.setattr(os, "rename", replace_after_stat)
+    alarm.purge_older_than(7200)
+
+    assert not incoming.exists()
+    assert candidate.read_bytes() == b"\xff\xd8\xffreplacement"
+    assert list(snapshots.iterdir()) == [candidate]
 
 
 def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):

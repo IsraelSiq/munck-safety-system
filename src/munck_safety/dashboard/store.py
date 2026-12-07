@@ -13,6 +13,7 @@ import csv
 import io
 import os
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Generator
@@ -80,11 +81,18 @@ class EventStore:
     def __init__(self, db_path: str, retention_days: int = 30) -> None:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = self._path.parent.resolve() / self._path.name
+        self._parent_stat = self._path.parent.stat(follow_symlinks=False)
         self._retention_days = retention_days
         self._lock = threading.Lock()
         # Cria o banco já privado (0600) antes de o SQLite abri-lo.
-        os.close(os.open(self._path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-                         0o600))
+        if self._path.is_symlink():
+            raise sqlite3.OperationalError("banco de evidências redirecionado")
+        fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            self._db_stat = os.fstat(fd)
+        finally:
+            os.close(fd)
         os.chmod(self._path, 0o600)
         self._init_db()
 
@@ -137,9 +145,23 @@ class EventStore:
             log.info("events_purged", count=removed, retention_days=self._retention_days)
         return removed
 
+    def snapshot_retention(self, cutoff_ts: float) -> dict[str, bool]:
+        """Mapeia cada JPG vinculado à existência de uma referência vigente."""
+        with self._ro_conn() as conn:
+            return {
+                name: bool(current)
+                for name, current in conn.execute(
+                    "SELECT snapshot, MAX(ts) >= ? FROM events "
+                    "WHERE snapshot IS NOT NULL GROUP BY snapshot", (cutoff_ts,),
+                )
+            }
+
     def close(self) -> None:
         """Encerramento: aplica e trunca o WAL; o SQLite remove os sidecars ao fechar."""
-        self._checkpoint_wal()
+        try:
+            self._checkpoint_wal()
+        except sqlite3.Error as exc:
+            log.warning("wal_checkpoint_failed", error=type(exc).__name__)
 
     def _checkpoint_wal(self) -> None:
         """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
@@ -301,13 +323,28 @@ class EventStore:
             conn.executescript(_SCHEMA)
         log.info("event_store_ready", path=str(self._path))
 
+    def _check_db_location(self) -> None:
+        try:
+            parent = self._path.parent
+            if parent.resolve() != parent or not os.path.samestat(
+                parent.stat(follow_symlinks=False), self._parent_stat,
+            ):
+                raise sqlite3.OperationalError("pasta do banco de evidências substituída")
+            db_stat = self._path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(db_stat.st_mode) or not os.path.samestat(db_stat, self._db_stat):
+                raise sqlite3.OperationalError("banco de evidências redirecionado ou substituído")
+        except (OSError, RuntimeError) as exc:
+            raise sqlite3.OperationalError("caminho do banco de evidências inválido") from exc
+
     @contextmanager
     def _conn(self) -> Generator[sqlite3.Connection, None, None]:
         with self._lock:
-            conn = sqlite3.connect(str(self._path), timeout=10)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
+            self._check_db_location()
+            conn = sqlite3.connect(f"{self._path.as_uri()}?mode=rw", uri=True, timeout=10)
             try:
+                self._check_db_location()
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA foreign_keys=ON")
                 yield conn
                 conn.commit()
             except Exception:
@@ -318,8 +355,10 @@ class EventStore:
 
     @contextmanager
     def _ro_conn(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True, timeout=5)
+        self._check_db_location()
+        conn = sqlite3.connect(f"{self._path.as_uri()}?mode=ro", uri=True, timeout=5)
         try:
+            self._check_db_location()
             yield conn
         finally:
             conn.close()

@@ -179,9 +179,10 @@ desligado por padrão. Não controla o Munck, a captura nem a inferência de pes
   640 px no lado maior, sem ampliar a imagem nem alterar o frame de detecção.
   JPGs legados na raiz da pasta são movidos para `snapshots/` na partida.
 - `dashboard.retention_days` (padrão 30, mínimo 1) vale para eventos do SQLite,
-  snapshots e linhas do JSONL, com um único instante de corte por ciclo. O
-  descarte roda na partida e depois a cada hora; as leituras do dashboard já
-  ignoram eventos vencidos mesmo antes do descarte.
+  snapshots e linhas do JSONL, com um único instante de corte por ciclo. JPGs
+  vinculados ficam enquanto houver evento vigente; só JPGs órfãos vencem pela
+  data de modificação. O descarte roda na partida e depois a cada hora; as
+  leituras do dashboard já ignoram eventos vencidos mesmo antes do descarte.
 - `artifacts/` e `videos/` estão no `.gitignore`.
 
 ## ⚙️ Configuração de Zonas

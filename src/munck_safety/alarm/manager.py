@@ -13,9 +13,11 @@ import itertools
 import json
 import os
 import re
-import tempfile
+import secrets
+import sqlite3
+import stat
 import threading
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -46,6 +48,11 @@ _DIR_FD_OK = (
     and hasattr(os, "O_DIRECTORY")
     and os.open in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
+    and os.link in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.rename in os.supports_dir_fd
+    and os.mkdir in os.supports_dir_fd
+    and os.rmdir in os.supports_dir_fd
     and os.scandir in os.supports_fd
 )
 _SNAPSHOT_WRITE_FLAGS = (
@@ -53,6 +60,19 @@ _SNAPSHOT_WRITE_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 )
 _LOG_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_LOG_NAME = "events.jsonl"
+
+
+def _at(directory: int | Path, name: str) -> str | Path:
+    return name if isinstance(directory, int) else directory / name
+
+
+def _fd(directory: int | Path) -> int | None:
+    return directory if isinstance(directory, int) else None
+
+
+def _file_version(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 class AlarmManager:
@@ -62,58 +82,93 @@ class AlarmManager:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
         self._artifacts, self._snapshots = prepare_evidence_dir(cfg.artifacts_dir)
+        self._artifacts_stat = self._artifacts.stat(follow_symlinks=False)
+        self._snapshots_stat = self._snapshots.stat(follow_symlinks=False)
+        self._snapshot_lock = threading.Lock()
         self._adopt_legacy_snapshots()
-        self._log_path = self._artifacts / "events.jsonl"
         self._log_lock = threading.Lock()
         self._sound_backend = self._init_sound()
 
     def _adopt_legacy_snapshots(self) -> None:
         """Move para snapshots/ os JPGs que versões anteriores gravavam na raiz."""
         try:
-            with os.scandir(self._artifacts) as it:
-                entries = [
-                    e for e in it
-                    if SNAPSHOT_NAME_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
-                ]
+            with (
+                self._directories(snapshots=True) as (root, snapshots),
+                os.scandir(root) as entries,
+            ):
+                for entry in entries:
+                    if not (
+                        SNAPSHOT_NAME_RE.fullmatch(entry.name)
+                        and entry.is_file(follow_symlinks=False)
+                    ):
+                        continue
+                    try:
+                        self._adopt_legacy_snapshot(root, snapshots, entry.name)
+                    except OSError as exc:
+                        log.warning("snapshot_migration_failed", file=entry.name,
+                                    error=type(exc).__name__)
         except OSError as exc:
             log.warning("snapshot_migration_failed", error=type(exc).__name__)
-            return
-        for entry in entries:
-            try:
-                self._adopt_legacy_snapshot(entry)
-            except OSError as exc:
-                log.warning("snapshot_migration_failed", file=entry.name,
-                            error=type(exc).__name__)
 
-    def _adopt_legacy_snapshot(self, entry: os.DirEntry) -> None:
+    def _adopt_legacy_snapshot(self, root, snapshots, name: str) -> None:
         # link + unlink nunca sobrescreve. Na colisão, o legado entra com outro nome:
         # sem evento associado, não é servido e segue a retenção por mtime como órfão.
-        dest = entry.name
+        dest = name
         for n in itertools.count(1):
             try:
-                os.link(entry.path, self._snapshots / dest)
+                self._check_portable(snapshots)
+                os.link(_at(root, name), _at(snapshots, dest),
+                        src_dir_fd=_fd(root), dst_dir_fd=_fd(snapshots), follow_symlinks=False)
                 break
             except FileExistsError:
-                dest = f"snapshot_legacy{n}_{entry.name.removeprefix('snapshot_')}"
-        os.unlink(entry.path)
+                dest = f"snapshot_legacy{n}_{name.removeprefix('snapshot_')}"
+        self._check_portable(snapshots)
+        os.unlink(_at(root, name), dir_fd=_fd(root))
 
-    def _open_snapshots_dir(self) -> int:
-        """Descritor da pasta snapshots/ real; falha com OSError se ela virou link."""
-        return os.open(self._snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    def _check_directories(self, *, snapshots: bool) -> None:
+        locations = [(self._artifacts, self._artifacts_stat)]
+        if snapshots:
+            locations.append((self._snapshots, self._snapshots_stat))
+        for path, expected in locations:
+            if _is_redirected(path) or path.resolve() != path or not os.path.samestat(
+                path.stat(follow_symlinks=False), expected,
+            ):
+                raise OSError(errno.ELOOP, "pasta de evidências redirecionada ou substituída")
+
+    def _check_portable(self, directory: int | Path) -> None:
+        if isinstance(directory, Path):
+            self._check_directories(snapshots=directory != self._artifacts)
+
+    @contextmanager
+    def _directories(self, *, snapshots: bool = False):
+        self._check_directories(snapshots=snapshots)
+        if not _DIR_FD_OK:
+            yield self._artifacts, self._snapshots
+            return
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root = os.open(self._artifacts, flags)
+        try:
+            if not os.path.samestat(os.fstat(root), self._artifacts_stat):
+                raise OSError(errno.ELOOP, "pasta de evidências substituída")
+            if not snapshots:
+                yield root, None
+                return
+            child = os.open(SNAPSHOT_DIRNAME, flags, dir_fd=root)
+            try:
+                if not os.path.samestat(os.fstat(child), self._snapshots_stat):
+                    raise OSError(errno.ELOOP, "pasta de snapshots substituída")
+                yield root, child
+            finally:
+                os.close(child)
+        finally:
+            os.close(root)
 
     def _write_snapshot(self, name: str, data: bytes) -> None:
-        if _DIR_FD_OK:
-            dir_fd = self._open_snapshots_dir()
-            try:
-                fd = os.open(name, _SNAPSHOT_WRITE_FLAGS, 0o600, dir_fd=dir_fd)
-            finally:
-                os.close(dir_fd)
-        else:
-            if _is_redirected(self._snapshots):
-                raise OSError(errno.ELOOP, "snapshots/ redirecionada")
-            fd = os.open(self._snapshots / name, _SNAPSHOT_WRITE_FLAGS, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
+        with self._directories(snapshots=True) as (_, snapshots):
+            fd = os.open(_at(snapshots, name), _SNAPSHOT_WRITE_FLAGS, 0o600,
+                         dir_fd=_fd(snapshots))
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
 
     def handle(self, event: SafetyEvent) -> int | None:
         self._log_event(event)
@@ -126,13 +181,14 @@ class AlarmManager:
             # Nível 1 — ATENÇÃO: beep suave único (não bloqueia)
             threading.Thread(target=self._play_attention, daemon=True).start()
 
-        if event.kind in _SNAPSHOT_KINDS and self._cfg.save_snapshots:
-            snapshot_path = self._save_snapshot(event)
-        if self._store is not None:
-            try:
-                return self._store.save(event, snapshot_path)
-            except Exception as exc:
-                log.warning("store_save_error", error=str(exc))
+        with self._snapshot_lock:
+            if event.kind in _SNAPSHOT_KINDS and self._cfg.save_snapshots:
+                snapshot_path = self._save_snapshot(event)
+            if self._store is not None:
+                try:
+                    return self._store.save(event, snapshot_path)
+                except Exception as exc:
+                    log.warning("store_save_error", error=str(exc))
         return None
 
     def _play_alarm(self) -> None:
@@ -222,13 +278,8 @@ class AlarmManager:
             "message": event.message,
         }
         try:
-            with self._log_lock:
-                if _is_redirected(self._artifacts) or (
-                    not _LOG_NOFOLLOW and self._log_path.is_symlink()
-                ):
-                    raise OSError(errno.ELOOP, "log de eventos redirecionado")
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | _LOG_NOFOLLOW
-                fd = os.open(self._log_path, flags, 0o600)
+            with self._log_lock, self._directories() as (root, _):
+                fd = self._open_event_log(root, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                 with os.fdopen(fd, "a", encoding="utf-8") as f:
                     f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception as exc:
@@ -236,86 +287,132 @@ class AlarmManager:
 
     def purge_older_than(self, cutoff_ts: float) -> None:
         """Descarta snapshots (inclusive órfãos) e linhas JSONL anteriores a cutoff_ts."""
-        snapshots = self._purge_snapshots(cutoff_ts)
+        with self._snapshot_lock:
+            snapshots = self._purge_snapshots(cutoff_ts)
         records = self._purge_event_log(cutoff_ts)
         if snapshots or records:
             log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
 
     def _purge_snapshots(self, cutoff_ts: float) -> int:
-        if not _DIR_FD_OK:
-            # Sem dir_fd (ex.: Windows): recusa a raiz redirecionada e remove por caminho.
-            try:
-                redirected = _is_redirected(self._snapshots)
-            except OSError as exc:
-                log.warning("snapshot_purge_failed", error=type(exc).__name__)
-                return 0
-            if redirected:
-                log.warning("snapshot_purge_failed", error="RedirectedRoot")
-                return 0
-            return self._purge_snapshot_entries(
-                self._snapshots, lambda n: os.unlink(self._snapshots / n), cutoff_ts)
-        # O descritor com O_NOFOLLOW confina listagem e unlink à pasta real snapshots/.
         try:
-            dir_fd = self._open_snapshots_dir()
-        except OSError as exc:
+            linked = self._store.snapshot_retention(cutoff_ts) if self._store else {}
+            with self._directories(snapshots=True) as (_, snapshots):
+                return self._purge_snapshot_entries(snapshots, cutoff_ts, linked)
+        except (OSError, sqlite3.Error) as exc:
             log.warning("snapshot_purge_failed", error=type(exc).__name__)
             return 0
-        try:
-            return self._purge_snapshot_entries(
-                dir_fd, lambda n: os.unlink(n, dir_fd=dir_fd), cutoff_ts)
-        finally:
-            os.close(dir_fd)
 
-    def _purge_snapshot_entries(self, target, unlink, cutoff_ts: float) -> int:
+    def _purge_snapshot_entries(self, target, cutoff_ts: float, linked: dict[str, bool]) -> int:
         removed = 0
-        try:
-            with os.scandir(target) as entries:
-                for entry in entries:
-                    if not (
-                        SNAPSHOT_NAME_RE.fullmatch(entry.name)
-                        and entry.is_file(follow_symlinks=False)
+        with os.scandir(target) as entries:
+            for entry in entries:
+                if not SNAPSHOT_NAME_RE.fullmatch(entry.name) or linked.get(entry.name) is True:
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and (
+                        entry.name in linked or info.st_mtime < cutoff_ts
                     ):
-                        continue
-                    try:
-                        if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
-                            unlink(entry.name)
-                            removed += 1
-                    except OSError as exc:
-                        log.warning("snapshot_purge_failed", file=entry.name,
-                                    error=type(exc).__name__)
-        except OSError as exc:
-            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+                        removed += self._remove_snapshot(target, entry.name, info)
+                except OSError as exc:
+                    log.warning("snapshot_purge_failed", file=entry.name,
+                                error=type(exc).__name__)
         return removed
 
-    def _purge_event_log(self, cutoff_ts: float) -> int:
-        with self._log_lock:
-            tmp = None
-            removed = 0
+    def _remove_snapshot(self, target, name: str, expected: os.stat_result) -> int:
+        staging_name = f".purge-{secrets.token_hex(16)}"
+        staging_path = _at(target, staging_name)
+        self._check_portable(target)
+        os.mkdir(staging_path, 0o700, dir_fd=_fd(target))
+        staging_fd = None
+        try:
+            staging = staging_path
+            if isinstance(target, int):
+                staging_fd = os.open(staging_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                     dir_fd=target)
+                staging = staging_fd
+            source = _at(target, name)
+            claimed = _at(staging, name)
+            self._check_portable(target)
+            os.rename(source, claimed, src_dir_fd=_fd(target), dst_dir_fd=_fd(staging))
+            # O nome público pode ter mudado após o stat: só apague a versão selecionada.
             try:
-                if (
-                    _is_redirected(self._artifacts)
-                    or self._log_path.is_symlink()
-                    or not self._log_path.is_file()
-                ):
-                    return 0
-                fd, tmp = tempfile.mkstemp(dir=self._artifacts, prefix=".events.jsonl.")
-                with os.fdopen(fd, "wb") as kept, self._log_path.open("rb") as source:
+                info = os.stat(claimed, dir_fd=_fd(staging), follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and _file_version(info) == _file_version(expected):
+                    self._check_portable(target)
+                    os.unlink(claimed, dir_fd=_fd(staging))
+                    return 1
+            except OSError:
+                self._restore_snapshot(staging, target, name)
+                raise
+            self._restore_snapshot(staging, target, name)
+            return 0
+        finally:
+            if staging_fd is not None:
+                os.close(staging_fd)
+            with suppress(OSError):
+                self._check_portable(target)
+                os.rmdir(staging_path, dir_fd=_fd(target))
+
+    def _restore_snapshot(self, staging, target, name: str) -> None:
+        # O hard link não sobrescreve um terceiro arquivo que já ocupou o nome.
+        self._check_portable(target)
+        os.link(_at(staging, name), _at(target, name), src_dir_fd=_fd(staging),
+                dst_dir_fd=_fd(target), follow_symlinks=False)
+        self._check_portable(target)
+        os.unlink(_at(staging, name), dir_fd=_fd(staging))
+
+    def _open_event_log(self, root, flags: int) -> int:
+        self._check_portable(root)
+        path = _at(root, _LOG_NAME)
+        with suppress(FileNotFoundError):
+            if not stat.S_ISREG(os.stat(path, dir_fd=_fd(root), follow_symlinks=False).st_mode):
+                raise OSError(errno.ELOOP, "log de eventos inválido ou redirecionado")
+        return os.open(path, flags | _LOG_NOFOLLOW | getattr(os, "O_BINARY", 0), 0o600,
+                       dir_fd=_fd(root))
+
+    def _purge_event_log(self, cutoff_ts: float) -> int:
+        try:
+            with self._log_lock, self._directories() as (root, _):
+                return self._rewrite_event_log(root, cutoff_ts)
+        except OSError as exc:
+            log.warning("event_log_purge_failed", error=type(exc).__name__)
+            return 0
+
+    def _rewrite_event_log(self, root, cutoff_ts: float) -> int:
+        removed = 0
+        tmp = None
+        try:
+            try:
+                source_fd = self._open_event_log(root, os.O_RDONLY)
+            except FileNotFoundError:
+                return 0
+            with os.fdopen(source_fd, "rb") as source:
+                original = os.fstat(source.fileno())
+                name = _at(root, f".events.jsonl.{secrets.token_hex(16)}")
+                self._check_portable(root)
+                fd = os.open(name, _SNAPSHOT_WRITE_FLAGS, 0o600, dir_fd=_fd(root))
+                tmp = name
+                with os.fdopen(fd, "wb") as kept:
                     for line in source:
                         if _record_ts(line.decode("utf-8", errors="replace")) >= cutoff_ts:
                             kept.write(line)
                         else:
                             removed += 1
-                if removed:
-                    os.replace(tmp, self._log_path)
-                    tmp = None
-            except OSError as exc:
-                log.warning("event_log_purge_failed", error=type(exc).__name__)
-                return 0
-            finally:
-                if tmp is not None:
-                    with suppress(OSError):
-                        os.unlink(tmp)
+            if removed:
+                self._check_portable(root)
+                log_path = _at(root, _LOG_NAME)
+                current = os.stat(log_path, dir_fd=_fd(root), follow_symlinks=False)
+                if _file_version(current) != _file_version(original):
+                    raise OSError(errno.EAGAIN, "log de eventos substituído")
+                os.replace(tmp, log_path, src_dir_fd=_fd(root), dst_dir_fd=_fd(root))
+                tmp = None
             return removed
+        finally:
+            if tmp is not None:
+                with suppress(OSError):
+                    self._check_portable(root)
+                    os.unlink(tmp, dir_fd=_fd(root))
 
     def _init_sound(self) -> str:
         """Detecta o melhor backend de som disponível."""
