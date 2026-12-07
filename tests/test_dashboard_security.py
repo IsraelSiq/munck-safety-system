@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import time
+import weakref
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from munck_safety.config import (
     DashboardConfig,
 )
 from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.dashboard._db_rpc import WorkerConnection, worker_available
 from munck_safety.dashboard.server import _HTML
 from munck_safety.dashboard.store import _open_fd_identities, _sqlite_uri
 from munck_safety.models import EventKind, SafetyEvent, Severity
@@ -779,6 +781,7 @@ def test_sqlite_initial_open_rejects_transient_root_swap(tmp_path, monkeypatch):
 
     if _open_fd_identities() is None:
         pytest.skip("enumeração de descritores indisponível")
+    monkeypatch.setattr("munck_safety.dashboard.store.worker_available", lambda: False)
     evidence = tmp_path / "evidence"
     outside = tmp_path / "outside"
     parked = tmp_path / "parked"
@@ -851,6 +854,133 @@ def test_sqlite_purge_does_not_reopen_database_during_transient_root_swap(tmp_pa
             assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
     finally:
         restored_foreign.close()
+
+
+@contextmanager
+def _swap_database_roots(root, foreign, parked):
+    root.rename(parked)
+    try:
+        foreign.rename(root)
+        try:
+            yield
+        finally:
+            root.rename(foreign)
+    finally:
+        parked.rename(root)
+
+
+@pytest.fixture
+def sqlite_worker_roots(tmp_path):
+    if not worker_available():
+        pytest.skip("worker SQLite requer descritores de diretório no Linux")
+    original, foreign, parked = (tmp_path / name for name in ("original", "foreign", "parked"))
+    with closing(EventStore(str(foreign / "events.db"))) as store:
+        if not isinstance(store._connection, WorkerConnection):
+            pytest.skip("VFS unix indisponível")
+        store.save(_event(camera_id="foreign", timestamp=2))
+    return original, foreign, parked
+
+
+def test_sqlite_worker_pins_sidecars_before_first_sql(sqlite_worker_roots, monkeypatch):
+    root, foreign, parked = sqlite_worker_roots
+    db = foreign / "events.db"
+    original = db.read_bytes()
+    start = WorkerConnection.__init__
+
+    def start_during_swap(self, *args):
+        with _swap_database_roots(root, foreign, parked):
+            start(self, *args)
+            ready(self)
+            assert sorted(path.name for path in parked.iterdir()) == [
+                "events.db", "events.db-shm", "events.db-wal",
+            ]
+            assert set(root.iterdir()) == {root / db.name}
+            assert (root / db.name).read_bytes() == original
+
+    ready = WorkerConnection.ready
+    monkeypatch.setattr(WorkerConnection, "__init__", start_during_swap)
+    monkeypatch.setattr(WorkerConnection, "ready", lambda self: None)
+    with closing(EventStore(str(root / db.name))):
+        assert db.read_bytes() == original
+    assert set(root.iterdir()) == {root / db.name}
+    assert set(foreign.iterdir()) == {db}
+
+
+def test_sqlite_worker_pins_runtime_queries_after_location_check(sqlite_worker_roots, monkeypatch):
+    root, foreign, parked = sqlite_worker_roots
+    db = foreign / "events.db"
+    original = db.read_bytes()
+    with closing(EventStore(str(root / db.name))) as store:
+        request = store._connection.request
+        operations = []
+
+        def request_during_swap(operation, *args):
+            operations.append(operation)
+            with _swap_database_roots(root, foreign, parked):
+                result = request(operation, *args)
+                assert set(root.iterdir()) == {root / db.name}
+                assert (root / db.name).read_bytes() == original
+                return result
+
+        monkeypatch.setattr(store._connection, "request", request_during_swap)
+        store.save(_event(camera_id="expired", timestamp=1))
+        store.save(_event(camera_id="retained"))
+        assert store.purge_old(10) == 1
+        assert [item["camera_id"] for item in store.query()["items"]] == ["retained"]
+        assert operations == ["save", "save", "purge_old", "checkpoint_wal", "query"]
+
+
+def test_sqlite_worker_close_cleans_only_pinned_directory(sqlite_worker_roots):
+    root, foreign, parked = sqlite_worker_roots
+    name = "events.db"
+    with closing(EventStore(str(foreign / name))) as other:
+        other.save(_event(camera_id="foreign live"))
+        original = {path.name: path.read_bytes() for path in foreign.iterdir()}
+        with closing(EventStore(str(root / name))) as store:
+            store.save(_event())
+            with _swap_database_roots(root, foreign, parked):
+                store.close()
+                assert {path.name: path.read_bytes() for path in root.iterdir()} == original
+                assert set(parked.iterdir()) == {parked / name}
+
+
+def test_sqlite_worker_close_leaves_external_reader_working(sqlite_worker_roots):
+    import sqlite3
+
+    root, foreign, parked = sqlite_worker_roots
+    name = "events.db"
+    with closing(EventStore(str(root / name))) as store:
+        store.save(_event(camera_id="original"))
+        with closing(sqlite3.connect(str(root / name))) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT camera_id FROM events").fetchall() == [("original",)]
+            store.save(_event(camera_id="after reader"))
+            with closing(EventStore(str(foreign / name))) as other:
+                other.save(_event())
+                original = {path.name: path.read_bytes() for path in foreign.iterdir()}
+                with _swap_database_roots(root, foreign, parked):
+                    store.close()
+                    assert {path.name: path.read_bytes() for path in root.iterdir()} == original
+                    assert reader.execute("SELECT camera_id FROM events").fetchall() == [
+                        ("original",),
+                    ]
+                reader.rollback()
+                with closing(sqlite3.connect(str(root / name))) as fresh:
+                    assert fresh.execute("SELECT camera_id FROM events ORDER BY id").fetchall() == [
+                        ("original",), ("after reader",),
+                    ]
+
+
+def test_sqlite_worker_is_reaped_when_store_is_discarded(sqlite_worker_roots):
+    root, _, _ = sqlite_worker_roots
+    db = root / "events.db"
+    store = EventStore(str(db))
+    process = store._connection._process
+    ref = weakref.ref(store)
+    del store
+    assert ref() is None
+    assert process.wait(timeout=12) == 0
+    assert set(root.iterdir()) == {db}
 
 
 def test_expired_linked_snapshot_with_failed_unlink_is_retried(dashboard, monkeypatch):
