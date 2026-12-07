@@ -45,7 +45,19 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def setup_scene(index_path, threads):
+def enable_gpu(device):
+    preferences = bpy.context.preferences.addons["cycles"].preferences
+    preferences.compute_device_type = device
+    preferences.refresh_devices()
+    gpus = [d for d in preferences.devices if d.type == device]
+    if not gpus:
+        raise RuntimeError(f"Nenhum dispositivo {device} disponível para o Cycles.")
+    for item in preferences.devices:
+        item.use = item.type == device
+    print("BENCH_DEVICE", ", ".join(d.name for d in gpus), flush=True)
+
+
+def setup_scene(index_path, threads, device):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     operacao.build_full_simulation(usar_humanos=True)
     scene = bpy.context.scene
@@ -60,7 +72,9 @@ def setup_scene(index_path, threads):
     sun.data.energy = 2.5
     sun.rotation_euler = tuple(map(math.radians, (27, -25, 18)))
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    scene.cycles.device = "CPU" if device == "CPU" else "GPU"
+    if device != "CPU":
+        enable_gpu(device)
     scene.cycles.samples = 8
     scene.cycles.seed = SEED
     scene.cycles.use_denoising = True
@@ -244,13 +258,13 @@ def close_episode(episodes, episode, end, censored):
     })
 
 
-def render_dataset(output, first, count, threads):
+def render_dataset(output, first, count, threads, device):
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("O diretório de saída deve estar vazio.")
     with TemporaryDirectory(prefix="render-", dir=output) as directory:
         scratch = Path(directory)
-        scene = setup_scene(scratch, threads)
+        scene = setup_scene(scratch, threads, device)
         bpy.context.view_layer.update()
         cameras = sorted(
             (obj for obj in scene.objects if obj.type == "CAMERA"), key=lambda obj: obj.name,
@@ -304,7 +318,7 @@ def render_dataset(output, first, count, threads):
     write_json(output / "manifest.json", {
         "format_version": 1, "scenario": "operacao", "blender_version": bpy.app.version_string,
         "seed": SEED, "fps": FPS, "frame_count": count, "first_blender_frame": first,
-        "width": WIDTH, "height": HEIGHT, "engine": "CYCLES_CPU", "samples": 8,
+        "width": WIDTH, "height": HEIGHT, "engine": f"CYCLES_{device}", "samples": 8,
         "video_codec": "H.264", "video_crf": CRF, "attention_radius_m": operacao.ATTENTION_RADIUS_M,
         "danger_margin_m": operacao.DANGER_MARGIN_M,
         "chassis_width_m": operacao.CHASSIS_WIDTH,
@@ -320,6 +334,7 @@ def main():
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--frames", type=int)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--device", choices=("CPU", "CUDA", "OPTIX"), default="CPU")
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     args = parser.parse_args(argv)
     end = operacao.TOTAL_DURATION_SEC * FPS
@@ -328,7 +343,7 @@ def main():
         parser.error("Intervalo de quadros ou quantidade de threads inválida.")
     if shutil.which("ffmpeg") is None:
         parser.error("ffmpeg não encontrado.")
-    render_dataset(args.output.resolve(), args.first, count, args.threads)
+    render_dataset(args.output.resolve(), args.first, count, args.threads, args.device)
 
 
 if __name__ == "__main__":
