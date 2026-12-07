@@ -217,6 +217,21 @@ def test_relative_absolute_and_symlinked_video_paths_share_calibration(tmp_path,
         assert reloaded.get(CAM) == editor.get(CAM)
 
 
+def test_circular_video_symlink_uses_unresolved_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    video = tmp_path / "loop.mp4"
+    video.symlink_to("loop.mp4")
+    cfg = Config.from_file(PROFILE)
+    cfg.cameras[0].source = video.name
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    editor.save(CAM, {"zone_id": ZONE, "points": SQUARE})
+
+    cfg.cameras[0].source = str(video)
+    reloaded = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    assert reloaded.get(CAM) == editor.get(CAM)
+    assert any(zone["points"] == SQUARE for zone in reloaded.get(CAM))
+
+
 def test_missing_zone_in_profile_is_skipped_with_warning(tmp_path):
     cfg = Config.from_file(PROFILE)
     engine = RulesEngine(cfg.rules, cfg.zones)

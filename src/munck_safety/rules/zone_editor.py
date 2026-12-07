@@ -27,7 +27,12 @@ def _source_fingerprint(source: str) -> str:
         int(source)
     except ValueError:
         if not _URL_SCHEME.match(source):
-            source = str(Path(source).resolve())
+            path = Path(source)
+            try:
+                path = path.absolute()
+                source = str(path.resolve())
+            except (OSError, RuntimeError):
+                source = str(path)
     return sha256(os.fsencode(source)).hexdigest()
 
 
