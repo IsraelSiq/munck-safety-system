@@ -172,8 +172,18 @@ desligado por padrão. Não controla o Munck, a captura nem a inferência de pes
 
 - `alarm.artifacts_dir` guarda `events.jsonl` e os JPGs em `snapshots/`;
   `dashboard.db_path` define o SQLite separadamente. `--evidence-dir`
-  reúne os três na mesma pasta. A pasta de evidências e `snapshots/` usam
-  permissão só do dono (0700) e não podem ser links simbólicos.
+  reúne os três na mesma pasta. No POSIX, a pasta de evidências, `snapshots/` e
+  a pasta do SQLite devem pertencer ao usuário efetivo e ter modo `0700`.
+  Pastas novas são criadas privadas; pastas existentes fora desse padrão são
+  recusadas, não corrigidas automaticamente. Mova evidências preexistentes para
+  uma pasta privada confiável antes de iniciar. Nenhuma dessas pastas pode ser
+  um link ou uma junção. Os ancestrais devem pertencer ao usuário ou ao root e
+  não permitir escrita por grupo/outros, exceto em diretórios com sticky bit
+  (como `/tmp`), onde as entradas do caminho também devem ter dono confiável.
+- Esta POC local confia no usuário que a executa e no administrador do sistema:
+  outros processos com o mesmo UID ou privilégios de administrador ficam fora
+  desse isolamento. No Windows, use uma pasta com ACL restrita a esse usuário;
+  a aplicação não valida ACLs. SQLite roda no processo da aplicação, sem worker.
 - Snapshots são gravados em `INTRUSION_START` (N2) e `MODEL_UNAVAILABLE`, quando há frame e
   `alarm.save_snapshots` está ligado. O JPG de registro usa qualidade 70 e no máximo
   640 px no lado maior, sem ampliar a imagem nem alterar o frame de detecção.

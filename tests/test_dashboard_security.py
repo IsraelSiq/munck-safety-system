@@ -6,9 +6,9 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import time
-import weakref
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
@@ -28,7 +28,6 @@ from munck_safety.config import (
     DashboardConfig,
 )
 from munck_safety.dashboard import DashboardServer, EventStore
-from munck_safety.dashboard._db_rpc import WorkerConnection, worker_available
 from munck_safety.dashboard.server import _HTML
 from munck_safety.dashboard.store import _open_fd_identities, _sqlite_uri
 from munck_safety.models import EventKind, SafetyEvent, Severity
@@ -781,7 +780,6 @@ def test_sqlite_initial_open_rejects_transient_root_swap(tmp_path, monkeypatch):
 
     if _open_fd_identities() is None:
         pytest.skip("enumeração de descritores indisponível")
-    monkeypatch.setattr("munck_safety.dashboard.store.worker_available", lambda: False)
     evidence = tmp_path / "evidence"
     outside = tmp_path / "outside"
     parked = tmp_path / "parked"
@@ -854,143 +852,6 @@ def test_sqlite_purge_does_not_reopen_database_during_transient_root_swap(tmp_pa
             assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
     finally:
         restored_foreign.close()
-
-
-@contextmanager
-def _swap_database_roots(root, foreign, parked):
-    root.rename(parked)
-    try:
-        foreign.rename(root)
-        try:
-            yield
-        finally:
-            root.rename(foreign)
-    finally:
-        parked.rename(root)
-
-
-@pytest.fixture
-def sqlite_worker_roots(tmp_path):
-    if not worker_available():
-        pytest.skip("worker SQLite requer descritores de diretório no Linux")
-    original, foreign, parked = (tmp_path / name for name in ("original", "foreign", "parked"))
-    with closing(EventStore(str(foreign / "events.db"))) as store:
-        if not isinstance(store._connection, WorkerConnection):
-            pytest.skip("VFS unix indisponível")
-        store.save(_event(camera_id="foreign", timestamp=2))
-    return original, foreign, parked
-
-
-def test_sqlite_worker_pins_sidecars_before_first_sql(sqlite_worker_roots, monkeypatch):
-    root, foreign, parked = sqlite_worker_roots
-    db = foreign / "events.db"
-    original = db.read_bytes()
-    start = WorkerConnection.__init__
-
-    def start_during_swap(self, *args):
-        with _swap_database_roots(root, foreign, parked):
-            start(self, *args)
-            ready(self)
-            assert sorted(path.name for path in parked.iterdir()) == [
-                "events.db", "events.db-shm", "events.db-wal",
-            ]
-            assert set(root.iterdir()) == {root / db.name}
-            assert (root / db.name).read_bytes() == original
-
-    ready = WorkerConnection.ready
-    monkeypatch.setattr(WorkerConnection, "__init__", start_during_swap)
-    monkeypatch.setattr(WorkerConnection, "ready", lambda self: None)
-    with closing(EventStore(str(root / db.name))):
-        assert db.read_bytes() == original
-    assert set(root.iterdir()) == {root / db.name}
-    assert set(foreign.iterdir()) == {db}
-
-
-def test_sqlite_worker_pins_runtime_queries_after_location_check(sqlite_worker_roots, monkeypatch):
-    root, foreign, parked = sqlite_worker_roots
-    db = foreign / "events.db"
-    original = db.read_bytes()
-    with closing(EventStore(str(root / db.name))) as store:
-        request = store._connection.request
-        operations = []
-
-        def request_during_swap(operation, *args):
-            operations.append(operation)
-            with _swap_database_roots(root, foreign, parked):
-                result = request(operation, *args)
-                assert set(root.iterdir()) == {root / db.name}
-                assert (root / db.name).read_bytes() == original
-                return result
-
-        monkeypatch.setattr(store._connection, "request", request_during_swap)
-        store.save(_event(camera_id="expired", timestamp=1))
-        store.save(_event(camera_id="retained"))
-        assert store.purge_old(10) == 1
-        assert [item["camera_id"] for item in store.query()["items"]] == ["retained"]
-        assert operations == ["save", "save", "purge_old", "checkpoint_wal", "query"]
-
-
-def test_sqlite_worker_survives_pagination_overflow(sqlite_worker_roots):
-    root, _, _ = sqlite_worker_roots
-    with closing(EventStore(str(root / "events.db"))) as store:
-        with pytest.raises(OverflowError):
-            store.query(page=10**20)
-        assert store._connection._process.poll() is None
-        assert store.save(_event(camera_id="after overflow")) > 0
-        assert [item["camera_id"] for item in store.query()["items"]] == ["after overflow"]
-
-
-def test_sqlite_worker_close_cleans_only_pinned_directory(sqlite_worker_roots):
-    root, foreign, parked = sqlite_worker_roots
-    name = "events.db"
-    with closing(EventStore(str(foreign / name))) as other:
-        other.save(_event(camera_id="foreign live"))
-        original = {path.name: path.read_bytes() for path in foreign.iterdir()}
-        with closing(EventStore(str(root / name))) as store:
-            store.save(_event())
-            with _swap_database_roots(root, foreign, parked):
-                store.close()
-                assert {path.name: path.read_bytes() for path in root.iterdir()} == original
-                assert set(parked.iterdir()) == {parked / name}
-
-
-def test_sqlite_worker_close_leaves_external_reader_working(sqlite_worker_roots):
-    import sqlite3
-
-    root, foreign, parked = sqlite_worker_roots
-    name = "events.db"
-    with closing(EventStore(str(root / name))) as store:
-        store.save(_event(camera_id="original"))
-        with closing(sqlite3.connect(str(root / name))) as reader:
-            reader.execute("BEGIN")
-            assert reader.execute("SELECT camera_id FROM events").fetchall() == [("original",)]
-            store.save(_event(camera_id="after reader"))
-            with closing(EventStore(str(foreign / name))) as other:
-                other.save(_event())
-                original = {path.name: path.read_bytes() for path in foreign.iterdir()}
-                with _swap_database_roots(root, foreign, parked):
-                    store.close()
-                    assert {path.name: path.read_bytes() for path in root.iterdir()} == original
-                    assert reader.execute("SELECT camera_id FROM events").fetchall() == [
-                        ("original",),
-                    ]
-                reader.rollback()
-                with closing(sqlite3.connect(str(root / name))) as fresh:
-                    assert fresh.execute("SELECT camera_id FROM events ORDER BY id").fetchall() == [
-                        ("original",), ("after reader",),
-                    ]
-
-
-def test_sqlite_worker_is_reaped_when_store_is_discarded(sqlite_worker_roots):
-    root, _, _ = sqlite_worker_roots
-    db = root / "events.db"
-    store = EventStore(str(db))
-    process = store._connection._process
-    ref = weakref.ref(store)
-    del store
-    assert ref() is None
-    assert process.wait(timeout=12) == 0
-    assert set(root.iterdir()) == {db}
 
 
 def test_expired_linked_snapshot_with_failed_unlink_is_retried(dashboard, monkeypatch):
@@ -1108,7 +969,8 @@ def test_sqlite_uri_keeps_authority_empty_and_escapes_path(path, uri, mode):
 def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):
     artifacts = tmp_path / "artifacts"
     name = "snapshot_20260101T000000000000_cam_a_INTRUSION_START.jpg"
-    (artifacts / "snapshots").mkdir(parents=True)
+    artifacts.mkdir(mode=0o700)
+    (artifacts / "snapshots").mkdir(mode=0o700)
     (artifacts / "snapshots" / name).write_bytes(b"\xff\xd8\xffatual")
     (artifacts / name).write_bytes(b"\xff\xd8\xfflegado")
 
@@ -1164,7 +1026,7 @@ def test_s2_s6_raiz_de_snapshots_redirecionada_e_recusada(tmp_path, quiet_alarm)
     artifacts = tmp_path / "artifacts"
     outside = tmp_path / "outside"
     outside.mkdir()
-    artifacts.mkdir()
+    artifacts.mkdir(mode=0o700)
     (artifacts / "snapshots").symlink_to(outside, target_is_directory=True)
     with pytest.raises(RuntimeError, match="redirecionada"):
         AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
@@ -1229,6 +1091,133 @@ def test_s6_pastas_e_banco_privados(tmp_path, quiet_alarm):
     assert (artifacts.stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "snapshots").stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "events.db").stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("mode", [0o755, 0o770, 0o777])
+def test_s6_startup_refuses_existing_nonprivate_root_before_sql(tmp_path, monkeypatch, mode):
+    import munck_safety.app as app
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    root.chmod(mode)
+    opened = Mock()
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", opened)
+    with pytest.raises(RuntimeError, match="0700"):
+        app.main(["--config", "config/poc-single-camera.json", "--evidence-dir", str(root)])
+    opened.assert_not_called()
+    assert stat.S_IMODE(root.stat().st_mode) == mode
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_refuses_nonprivate_snapshot_and_separate_sqlite_directories(tmp_path):
+    import sqlite3
+
+    from munck_safety.alarm import prepare_evidence_dir
+
+    root = tmp_path / "evidence"
+    root.mkdir(mode=0o700)
+    snapshots = root / "snapshots"
+    snapshots.mkdir()
+    snapshots.chmod(0o770)
+    db_root = tmp_path / "database"
+    db_root.mkdir()
+    db_root.chmod(0o775)
+
+    with pytest.raises(RuntimeError, match="0700"):
+        prepare_evidence_dir(str(root))
+    with pytest.raises(sqlite3.OperationalError, match="0700"):
+        EventStore(str(db_root / "events.db"))
+    assert stat.S_IMODE(snapshots.stat().st_mode) == 0o770
+    assert stat.S_IMODE(db_root.stat().st_mode) == 0o775
+    assert list(db_root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("part", ["evidence", "ancestor"])
+def test_s6_sqlite_refuses_foreign_directory_owner(tmp_path, monkeypatch, part):
+    import sqlite3
+
+    ancestor = tmp_path / "ancestor"
+    root = ancestor / "evidence"
+    root.mkdir(parents=True, mode=0o700)
+    foreign = root if part == "evidence" else ancestor
+    real_stat = Path.stat
+
+    def other_owner(path, **kwargs):
+        info = real_stat(path, **kwargs)
+        if path != foreign:
+            return info
+        fields = list(info)
+        fields[4] = os.geteuid() + 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", other_owner)
+    with pytest.raises(sqlite3.OperationalError, match="0700|ancestral"):
+        EventStore(str(root / "events.db"))
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("mode", [0o777, 0o1777])
+def test_s6_sqlite_ancestor_must_prevent_replacing_private_root(tmp_path, mode):
+    import sqlite3
+
+    ancestor = tmp_path / "shared"
+    ancestor.mkdir()
+    ancestor.chmod(mode)
+    root = ancestor / "evidence"
+    root.mkdir(mode=0o700)
+    db = root / "events.db"
+
+    if mode & stat.S_ISVTX:
+        with closing(EventStore(str(db))) as store:
+            assert store.save(_event()) > 0
+        assert set(root.iterdir()) == {db}
+    else:
+        with pytest.raises(sqlite3.OperationalError, match="ancestral"):
+            EventStore(str(db))
+        assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_s6_sqlite_rejects_preexisting_linked_files(tmp_path, suffix):
+    import sqlite3
+
+    target = tmp_path / "outside"
+    target.write_bytes(b"unchanged")
+    root = tmp_path / "evidence"
+    root.mkdir(mode=0o700)
+    planted = root / f"events.db{suffix}"
+    os.link(target, planted)
+    with pytest.raises(sqlite3.OperationalError, match="inseguro"):
+        EventStore(str(root / "events.db"))
+    assert set(root.iterdir()) == {planted}
+    assert target.read_bytes() == b"unchanged"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_runtime_refuses_evidence_after_permissions_change(tmp_path, quiet_alarm):
+    import sqlite3
+
+    root = tmp_path / "evidence"
+    with closing(EventStore(str(root / "events.db"))) as store:
+        alarm = AlarmManager(AlarmConfig(artifacts_dir=str(root)), store)
+        alarm.handle(_event(camera_id="before"))
+        paths = {path: path.read_bytes() for path in root.iterdir() if path.is_file()}
+        root.chmod(0o777)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                store.purge_old(time.time())
+            with pytest.raises(sqlite3.OperationalError):
+                store.query()
+            assert alarm.handle(_event(camera_id="after")) is None
+            assert {path: path.read_bytes() for path in paths} == paths
+        finally:
+            root.chmod(0o700)
 
 
 def test_s6_leituras_ignoram_eventos_vencidos_antes_do_purge(tmp_path):
@@ -1337,14 +1326,16 @@ def test_s6_purge_sem_dir_fd_recusa_juncao_e_tolera_erro_de_acesso(tmp_path, qui
 
 
 def test_s6_pasta_de_evidencias_com_ponto_ponto_e_aceita(tmp_path, quiet_alarm):
-    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a").mkdir(mode=0o700)
+    (tmp_path / "a" / "b").mkdir()
     AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path / "a" / "b" / "..")))
     assert ((tmp_path / "a" / "snapshots").stat().st_mode & 0o777) == 0o700
 
 
 def test_s6_pasta_canonica_segue_ponto_ponto_depois_de_link(tmp_path):
     from munck_safety.alarm import prepare_evidence_dir
-    (tmp_path / "x" / "y").mkdir(parents=True)
+    (tmp_path / "x").mkdir(mode=0o700)
+    (tmp_path / "x" / "y").mkdir()
     (tmp_path / "l").symlink_to(tmp_path / "x" / "y", target_is_directory=True)
     artifacts, snapshots = prepare_evidence_dir(str(tmp_path / "l" / ".."))
     assert artifacts == (tmp_path / "x").resolve()

@@ -80,6 +80,3 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 testpaths = ["tests"]
 timeout = 30
 addopts = "-v --tb=short"
-
-[tool.coverage.run]
-patch = ["subprocess"]

@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from munck_safety._evidence import prepare_private_directory, private_directory_stat
 from munck_safety.config import AlarmConfig
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import EventKind, SafetyEvent
@@ -82,8 +83,8 @@ class AlarmManager:
         self._cfg = cfg
         self._store = store  # EventStore opcional (Fase 2)
         self._artifacts, self._snapshots = prepare_evidence_dir(cfg.artifacts_dir)
-        self._artifacts_stat = self._artifacts.stat(follow_symlinks=False)
-        self._snapshots_stat = self._snapshots.stat(follow_symlinks=False)
+        self._artifacts_stat = private_directory_stat(self._artifacts)
+        self._snapshots_stat = private_directory_stat(self._snapshots)
         self._snapshot_lock = threading.Lock()
         self._adopt_legacy_snapshots()
         self._log_lock = threading.Lock()
@@ -130,9 +131,13 @@ class AlarmManager:
         if snapshots:
             locations.append((self._snapshots, self._snapshots_stat))
         for path, expected in locations:
-            if _is_redirected(path) or path.resolve() != path or not os.path.samestat(
-                path.stat(follow_symlinks=False), expected,
-            ):
+            try:
+                if _is_redirected(path):
+                    raise RuntimeError("pasta de evidências redirecionada")
+                actual = private_directory_stat(path)
+            except RuntimeError as exc:
+                raise OSError(errno.ELOOP, str(exc)) from exc
+            if not os.path.samestat(actual, expected):
                 raise OSError(errno.ELOOP, "pasta de evidências redirecionada ou substituída")
 
     def _check_portable(self, directory: int | Path) -> None:
@@ -459,27 +464,15 @@ class AlarmManager:
 def prepare_evidence_dir(artifacts_dir: str) -> tuple[Path, Path]:
     """Valida e provisiona a pasta de evidências e snapshots/ antes de qualquer gravação.
 
-    Devolve o caminho canônico: os pais seguem a resolução do sistema (inclusive `..`
-    depois de um link) e só o último componente é checado como link.
+    Devolve o caminho canônico, seguindo apenas ancestrais confiáveis no POSIX.
     """
-    path = Path(artifacts_dir).absolute()
-    path = path.resolve() if path.name in ("", ".", "..") else path.parent.resolve() / path.name
-    artifacts = _private_dir(path)
-    return artifacts, _private_dir(artifacts / SNAPSHOT_DIRNAME)
+    artifacts = prepare_private_directory(Path(artifacts_dir))
+    return artifacts, prepare_private_directory(artifacts / SNAPSHOT_DIRNAME)
 
 
 def _is_redirected(path: Path) -> bool:
     """Link simbólico ou junção do Windows: a pasta resolve para outro lugar."""
     return path.is_symlink() or path.resolve() != path.parent.resolve() / path.name
-
-
-def _private_dir(path: Path) -> Path:
-    """Cria a pasta de evidências só para o dono (0700) e recusa link ou não-diretório."""
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if _is_redirected(path) or not path.is_dir():
-        raise RuntimeError(f"pasta de evidências redirecionada ou inválida: {path.name}")
-    os.chmod(path, 0o700)
-    return path
 
 
 def _record_ts(line: str) -> float:
