@@ -11,8 +11,6 @@ deve ser usado como proteção de pessoas. Use o dashboard integrado em
 O padrão é `127.0.0.1:5000`; `MUNCK_WEB_HOST=0.0.0.0` o expõe em todas
 as interfaces.
 
-> **Rascunho — comandos e status aguardam aceite do QA.**
-
 ## 📊 Status Atual
 
 | Componente | Status | Detalhes |
@@ -22,7 +20,7 @@ as interfaces.
 | **Dashboard** | ✅ IMPLEMENTADO | MJPEG, SSE, SQLite; escuta só em loopback |
 | **Controles da demo** | ✅ IMPLEMENTADO | Faixas N1/N2, reconhecimento visual e alternância local da operação com opt-in |
 | **Retenção de evidências** | ✅ IMPLEMENTADO | Eventos, snapshots e JSONL descartados após `retention_days` |
-| **Demo com 4 câmeras** | 🟡 EM VALIDAÇÃO | `config/blender_4cameras.json` (MP4s fora do Git); correção de quedas intermitentes e aceite do QA pendentes |
+| **Demo com 4 câmeras** | ✅ ENSAIO APROVADO | Apresentação local aprovada pelo QA em `0e6ea1e`, com o perfil `config/blender_4cameras.json` e os MP4s fora do Git |
 | **EPI (PPE)** | 🧪 EXPERIMENTAL | Código presente; desabilitado por padrão, sem modelo no repositório |
 | **Jetson Orin Nano** | 📋 A VALIDAR | Sem resultados de desempenho em hardware nem pipeline TensorRT dedicado |
 | **CI** | ✅ ATIVO | GitHub Actions: pytest com cobertura mínima de 81%, Ruff e pip-audit |
@@ -57,7 +55,7 @@ o track na zona para confirmar a saída e 10 s de cooldown por zona e track.
 
 ## 🏃 Início rápido
 
-### 1. Demo local travada (1 câmera simulada, CPU)
+### 1. Demo auxiliar (1 câmera simulada, CPU)
 
 Em Linux x86_64 com Python 3.12 e [uv 0.13.10](https://docs.astral.sh/uv/getting-started/installation/),
 execute na raiz do clone:
@@ -84,7 +82,7 @@ arquivos como `OK`:
 ```bash
 bash scripts/setup_demo.sh   # instala a .venv e baixa os ativos da demo de uma câmera
 sha256sum --check scripts/blender-4cameras-checksums.txt &&
-  SDL_AUDIODRIVER=dummy .venv/bin/munck-safety --config config/blender_4cameras.json \
+  PYTHONPATH=src .venv/bin/python -m munck_safety.app --config config/blender_4cameras.json \
     --evidence-dir "artifacts/demo-blender-$(date +%s)" --operation-active
 ```
 
@@ -95,6 +93,10 @@ O exemplo usa uma pasta de evidências por rodada; sem `--evidence-dir`, o
 perfil usa `artifacts/blender_4cameras/`. O perfil já habilita o controle
 de operação e repete cada MP4 ao terminar, sem sincronizar os reinícios.
 Encerre com Ctrl+C. Veja o [roteiro da demonstração](docs/ROTEIRO_DEMO_POC.md).
+
+O QA ensaiou esse perfil em Chromium, conferindo o loop dos quatro vídeos,
+o histórico com evidências JPG e a pausa e retomada da operação. A aprovação
+cobre a apresentação nominal com vídeos sintéticos, não os outros perfis.
 
 ### 3. Câmera real com dois níveis (1 câmera)
 
@@ -133,6 +135,11 @@ aparecem como **Último estado conhecido** quando não há alerta ao vivo na
 faixa. Entre alertas ao vivo, N2 (vermelho) tem prioridade sobre N1 (âmbar).
 **Reconhecer** oculta o nível exibido no navegador, sem encerrar o alerta
 nem desativar a operação.
+
+**Limitação conhecida:** quando o SSE desconecta, a faixa e os cartões
+indicam a perda da conexão. O contador **CÂMERAS ONLINE**, porém, mantém o
+último valor sem sinalizar que está desatualizado. Não o use para avaliar
+a disponibilidade das câmeras durante a desconexão.
 
 Quando `dashboard.allow_operation_toggle` é `true`, a página pode ativar
 ou desativar as regras via `POST /api/operation`; esse controle local está
@@ -245,11 +252,10 @@ Os vídeos completos do benchmark e as métricas finais ainda não foram publica
 
 ## 🗺️ Roadmap até a versão final
 
-A **apresentação** sai com a demo local de 4 câmeras assim que as correções das
-quedas intermitentes forem concluídas e a demo passar no ensaio do QA (ainda não
-aprovada). A **versão final** vem em seguida, nas fases abaixo:
+A **apresentação** usa a demo local de 4 câmeras aprovada no ensaio do QA.
+As demais fases da **versão final** continuam planejadas:
 
-1. **Fechar a demo de 4 câmeras:** estabilizar quedas intermitentes e concluir o ensaio/aceite do QA para a apresentação.
+1. **Fechar a demo de 4 câmeras:** concluído para a apresentação nominal da POC local de demonstração.
 2. **Provar os alertas (benchmark):** rodar o [benchmark sintético](docs/BENCHMARK.md) na cena Blender para medir pessoas perdidas e tempo até o alarme.
 3. **Áreas de intrusão configuráveis:** permitir desenhar e editar os polígonos das zonas diretamente no dashboard.
 4. **Logs e print leve no alerta:** consolidar retenção e limpeza de logs/evidências e gerar um print leve de registro no momento do alerta.

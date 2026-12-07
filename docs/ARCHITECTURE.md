@@ -2,8 +2,6 @@
 
 POC local de demonstração; dashboard integrado em `127.0.0.1:8080`.
 
-> **Rascunho — status aguardando aceite do QA.**
-
 ## Visão de alto nível
 
 ```mermaid
@@ -103,7 +101,11 @@ quando salvo.
 de pessoas e disco livre no filesystem raiz. Uma câmera recém-aberta tem
 até `camera_timeout_s` para entregar o primeiro quadro, verificado no
 próximo tick de saúde. Depois, o timeout usa o timestamp atualizado pela
-captura e pelo consumo de quadros, sem retroceder ao drenar a fila.
+captura e pelo consumo de quadros. O app renova esse timestamp após
+processar o quadro e ao final do ciclo entre câmeras para não penalizar
+as primeiras pela inferência sequencial. Drenar a fila não recoloca uma
+captura offline como online; a leitura bem-sucedida de um novo quadro pode
+restaurá-la.
 Emite `CAMERA_OFFLINE` por timeout, `MODEL_UNAVAILABLE` (CRITICAL),
 `STORAGE_FULL` (WARNING) e `HEARTBEAT` (INFO). A captura pode notificar
 `STREAM_LOST` (WARNING) ao passar de online para offline, inclusive no
@@ -126,7 +128,8 @@ filtram eventos vencidos independentemente do descarte físico.
 
 Além do loop principal e das threads de captura (que também podem emitir
 eventos), há threads do servidor HTTP e de suas requisições, de ping SSE
-e threads de áudio por alerta sonoro.
+e threads de áudio por alerta sonoro. O servidor HTTP usa uma fila de até
+64 conexões pendentes de aceitação; isso não limita o número de streams ativos.
 
 ## Dashboard integrado HTTP
 
@@ -140,23 +143,32 @@ ao vivo a exibir.
 **Reconhecer** esconde o nível exibido no navegador sem mudar o motor,
 o histórico ou o áudio; um novo alerta do mesmo nível faz o destaque voltar.
 O replay preenche apenas o log. O painel consulta `/api/summary` a cada
-5 s para sincronizar alertas, operação, modelo e câmeras, independentemente do SSE.
+5 s para sincronizar alertas, operação, modelo e câmeras, sem sobrepor
+consultas. Quando o navegador oferece `AbortController`, a consulta é
+cancelada após 4 s se ainda estiver pendente.
 A indisponibilidade do modelo tem faixa própria e, se a operação estiver
 ativa, o painel a marca como degradada. Isso não equivale a desativar a
 operação; as regras não avançam para os quadros em que a inferência falhou.
 
 Conexão SSE, operação e estado de vídeo são indicadores distintos. Um
 cartão pode mostrar vídeo saudável, aguardar a primeira imagem ou indicar
-fonte indisponível, escurecendo o último frame se houver. O contador exige
-câmera online e frame recente segundo `camera_timeout_s`. Se já houver
-JPEG, ele também precisa ter sido publicado dentro desse intervalo:
-uma inferência travada pode deixar o vídeo indisponível mesmo com a
-captura ativa. Os eventos
+fonte indisponível, escurecendo o último frame se houver. No resumo HTTP,
+uma captura online que já recebeu um quadro pode aparecer como aguardando
+imagem enquanto ainda não publicou seu primeiro JPEG. Após a primeira
+publicação, o resumo exige tanto a captura online com timestamp recente
+quanto um JPEG publicado dentro de `camera_timeout_s`. Uma inferência
+travada pode deixar o vídeo indisponível mesmo com a captura ativa. Os eventos
 `STREAM_LOST` e `CAMERA_OFFLINE` recebidos ao vivo pelo SSE já marcam
 o cartão indisponível, sem esperar a próxima consulta. **Tempo ativo**
 usa o tempo desde o início do servidor. O MJPEG envia o último JPEG
 disponível ao abrir e somente versões novas depois. Ao recuperar a
 câmera ou a conexão SSE, a interface reabre o MJPEG do cartão online.
+
+Se o SSE desconectar, os cartões perdem os destaques ao vivo e exibem
+**Sem conexão** e **SSE desconectado — quadro congelado**. O resumo HTTP
+continua sendo consultado, mas não atualiza os cartões nem o contador de
+câmeras até o SSE reconectar. **Limitação conhecida:** o contador
+**CÂMERAS ONLINE** mantém o último valor sem marcá-lo como desatualizado.
 
 | Endpoint | Retorno |
 |---|---|

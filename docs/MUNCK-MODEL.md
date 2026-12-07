@@ -2,8 +2,6 @@
 
 Referência da POC local de demonstração, não uma calibração de campo.
 
-> **Rascunho — comandos e status aguardam aceite do QA.**
-
 ## Dados disponíveis — IM-45
 
 | Parâmetro | Valor |

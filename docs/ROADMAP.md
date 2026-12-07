@@ -4,11 +4,9 @@ Escopo atual: **POC local de demonstração**, com dashboard em `127.0.0.1:8080`
 Este documento separa o que já existe na branch `main` do que está planejado até
 a versão final.
 
-> **Rascunho — a demo de 4 câmeras ainda tem correções de quedas intermitentes em andamento e aguarda o ensaio e aceite do QA.**
-
 ## Marcos de entrega
 
-- **Apresentação:** sai com a demo local de 4 câmeras assim que as quedas intermitentes das câmeras forem corrigidas e o ensaio do QA for aprovado.
+- **Apresentação:** o [ensaio nominal da demo de 4 câmeras](ROTEIRO_DEMO_POC.md#ensaio-aprovado-pelo-qa) foi aprovado pelo QA em `0e6ea1e`, para a POC local de demonstração.
 - **Versão final:** entregue após a apresentação, incorporando validação por benchmark, áreas de intrusão configuráveis no dashboard, retenção/limpeza de logs com print leve no alerta, detecção de EPI via YOLO e o piloto da câmera na lança.
 - **Fora da apresentação:** o piloto da câmera na lança (Piloto A) e o simulador 3D em tempo real ficam para depois da apresentação.
 
@@ -16,7 +14,7 @@ a versão final.
 
 | Característica da versão final | Já existe em `main` (POC v0.2.0) | Planejado / em andamento |
 |---|---|---|
-| **Dashboard em tempo real (4 câmeras)** | Dashboard integrado em loopback (`127.0.0.1:8080`) com MJPEG, SSE, SQLite e perfil `config/blender_4cameras.json` (MP4s do Blender fora do Git, conferidos por `scripts/blender-4cameras-checksums.txt`). | Corrigir quedas intermitentes das câmeras e concluir o ensaio/aceite do QA para liberar a apresentação. |
+| **Dashboard em tempo real (4 câmeras)** | Dashboard integrado em loopback (`127.0.0.1:8080`) com MJPEG, SSE, SQLite e perfil `config/blender_4cameras.json` (MP4s do Blender fora do Git, conferidos por `scripts/blender-4cameras-checksums.txt`). Ensaio nominal aprovado. | Medir desempenho e confiabilidade sob outras cargas e com fontes reais, em ambiente controlado. |
 | **Confirmação de geração de alertas** | Regras N1/N2 (`ATTENTION_START`/`END`, `INTRUSION_START`/`END`), faixas no dashboard e pipeline do [benchmark sintético](BENCHMARK.md) (gerador Blender, gabarito, replay determinístico e avaliação). Vídeos completos e métricas finais ainda não publicados. | Executar o benchmark na cena Blender para comprovar pessoas perdidas e tempo até o alarme (evento lógico) e definir a linha de base. |
 | **Áreas de intrusão configuráveis** | Polígonos normalizados editados manualmente em JSON ou calibrados via script GUI separado (`scripts/calibrate_zone.py`). | Permitir desenhar e editar as áreas de intrusão diretamente pelo dashboard. |
 | **Logs, retenção/limpeza e print leve no alerta** | Registro em `events.jsonl` e SQLite com descarte por `retention_days`; snapshots JPG gravados em `INTRUSION_START` (N2) quando `save_snapshots` está ativo, na resolução original do frame. | Consolidar retenção e limpeza de logs/evidências e gerar um print leve de registro no alerta (qualidade compacta voltada a registro, sem exigir resolução máxima). |
@@ -26,7 +24,7 @@ a versão final.
 
 ## Fases até a versão final
 
-1. **Fechar a demo de 4 câmeras (apresentação):** estabilizar as quedas intermitentes das câmeras e concluir o ensaio do QA. A apresentação sai com esta entrega.
+1. **Fechar a demo de 4 câmeras (apresentação):** concluído com o aceite do QA para a sequência nominal local com os quatro MP4s sintéticos.
 2. **Provar os alertas com benchmark sintético:** rodar o [benchmark na cena Blender](BENCHMARK.md) para medir pessoas perdidas e tempo até o alarme e revisar a linha de base.
 3. **Áreas de intrusão configuráveis no dashboard:** habilitar desenho e edição dos polígonos de intrusão diretamente na interface web, sem depender de edição manual de JSON.
 4. **Retenção/limpeza de logs e print leve de registro no alerta:** consolidar a política de retenção e limpeza de evidências e salvar um print leve como registro no momento do alerta.
