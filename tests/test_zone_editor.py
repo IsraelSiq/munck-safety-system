@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from munck_safety.config import Config
 from munck_safety.dashboard import DashboardServer, EventStore
@@ -177,6 +178,31 @@ def test_changed_source_discards_only_that_cameras_overrides(tmp_path):
     assert restarted.zones_for_camera(CAM) != engine.zones_for_camera(CAM)
     assert reloaded.get(OTHER_CAM) == editor.get(OTHER_CAM)
     assert restarted.zones_for_camera(OTHER_CAM) == engine.zones_for_camera(OTHER_CAM)
+
+
+def test_missing_zone_in_profile_is_skipped_with_warning(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    engine = RulesEngine(cfg.rules, cfg.zones)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
+    attention = f"{CAM}_atencao"
+    for zone_id in (ZONE, attention):
+        editor.save(CAM, {"zone_id": zone_id, "points": SQUARE})
+
+    cfg.zones = [zone for zone in cfg.zones if zone.zone_id != ZONE]
+    restarted = RulesEngine(cfg.rules, cfg.zones)
+    with capture_logs() as logs:
+        reloaded = ZoneEditor(cfg, PROFILE, tmp_path, restarted)
+
+    assert logs == [
+        {"event": "zone_override_stale", "camera_id": CAM, "zone_id": ZONE, "log_level": "warning"}
+    ]
+    assert {zone["zone_id"]: zone["points"] for zone in reloaded.get(CAM)} == {
+        attention: SQUARE,
+        f"{CAM}_critical": [],
+    }
+    zone, = restarted.zones_for_camera(CAM)
+    assert zone.zone_id == attention
+    assert zone.points == tuple((point["x"], point["y"]) for point in SQUARE)
 
 
 def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):

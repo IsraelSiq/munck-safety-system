@@ -11,7 +11,10 @@ from threading import Lock
 from shapely.geometry import Polygon
 
 from munck_safety.config import Config, ZoneConfig, ZonePoint
+from munck_safety.logging_cfg import get_logger
 from munck_safety.rules.engine import RulesEngine
+
+log = get_logger(__name__)
 
 MAX_ZONE_POINTS = 64
 _LEVEL_LABELS = {"attention": "N1 — Atenção", "critical": "N2 — Perigo"}
@@ -89,19 +92,26 @@ class ZoneEditor:
                 raise ValueError("calibração inválida")
             overrides = {}
             for camera_id, entry in data.items():
-                if not self.has_camera(camera_id) or not isinstance(entry, dict):
+                if not self.has_camera(camera_id):
+                    log.warning("zone_override_stale", camera_id=camera_id)
+                    continue
+                if not isinstance(entry, dict):
                     raise ValueError("calibração inválida")
                 if entry.get("source_fingerprint") != self._sources[camera_id]:
                     continue
                 zones = entry.get("zones")
                 if not isinstance(zones, dict):
                     raise ValueError("calibração inválida")
-                overrides[camera_id] = {
-                    zone_id: self._with_points(self._cameras[camera_id][zone_id], points)
-                    for zone_id, points in zones.items()
-                }
+                camera_zones = self._cameras[camera_id]
+                for zone_id, points in zones.items():
+                    if zone_id not in camera_zones:
+                        log.warning("zone_override_stale", camera_id=camera_id, zone_id=zone_id)
+                        continue
+                    overrides.setdefault(camera_id, {})[zone_id] = self._with_points(
+                        camera_zones[zone_id], points
+                    )
             return overrides
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError) as exc:
             raise RuntimeError(f"Não foi possível carregar {self._path.name}: {exc}") from exc
 
     def _write(self, overrides: dict[str, dict[str, ZoneConfig]]) -> None:
