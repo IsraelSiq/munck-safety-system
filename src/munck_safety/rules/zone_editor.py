@@ -37,6 +37,12 @@ def _source_fingerprint(source: str) -> str:
     return sha256(os.fsencode(source)).hexdigest()
 
 
+class ZoneConflict(ValueError):
+    def __init__(self, current: ZoneConfig) -> None:
+        super().__init__("A zona mudou desde a abertura do editor.")
+        self.current = current
+
+
 class ZoneEditor:
     def __init__(self, cfg: Config, profile: Path, directory: Path, engine: RulesEngine) -> None:
         profile_id = sha256(os.fsencode(profile.resolve())).hexdigest()
@@ -79,7 +85,8 @@ class ZoneEditor:
 
     def save(
         self, camera_id: str, payload: object,
-        *, record_change: Callable[[ZoneConfig, ZoneConfig], None] | None = None,
+        *, expected_points: list[object] | None = None,
+        record_change: Callable[[ZoneConfig, ZoneConfig], None] | None = None,
     ) -> dict:
         zones = self._cameras[camera_id]
         if not isinstance(payload, dict) or payload.keys() != {"zone_id", "points"}:
@@ -91,6 +98,8 @@ class ZoneEditor:
         with self._lock:
             previous = self._overrides.get(camera_id, {})
             old = previous.get(zone_id, zones[zone_id])
+            if expected_points is not None and expected_points != old.model_dump()["points"]:
+                raise ZoneConflict(old)
             if edited != old:
                 updated = {**previous, zone_id: edited}
                 record = {

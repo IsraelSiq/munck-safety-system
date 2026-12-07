@@ -61,6 +61,19 @@ def _request(server, path, *, payload=None, headers=None):
         conn.close()
 
 
+def _zone_points(server):
+    status, raw = _request(server, f"/api/zones/{CAM}")
+    assert status == 200
+    return next(zone["points"] for zone in json.loads(raw) if zone["zone_id"] == ZONE)
+
+
+def _confirmed_payload(server, points):
+    return {
+        "zone_id": ZONE, "points": points, "confirm": True,
+        "previous_points": _zone_points(server),
+    }
+
+
 @pytest.fixture
 def demo(tmp_path):
     cfg = Config.from_file(PROFILE)
@@ -93,7 +106,7 @@ def test_calibration_requires_pause_and_explicit_confirmation_and_audits_changes
     _, engine, _, server = demo
     path = f"/api/zones/{CAM}"
     audit_path = "/api/events?kind=ZONE_CALIBRATION"
-    payload = {"zone_id": ZONE, "points": SQUARE}
+    payload = {"zone_id": ZONE, "points": SQUARE, "previous_points": _zone_points(server)}
     original = next(z for z in json.loads(_request(server, path)[1]) if z["zone_id"] == ZONE)
     assert b'id="zone-confirm"' in _request(server, "/")[1]
     assert json.loads(_request(server, "/api/summary")[1])["zone_editor"] is True
@@ -102,13 +115,15 @@ def test_calibration_requires_pause_and_explicit_confirmation_and_audits_changes
     engine.operation_active = False
     for confirm in ({}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}):
         assert _request(server, path, payload={**payload, **confirm})[0] == 400
+    missing_baseline = {**payload, "confirm": True, "previous_points": None}
+    assert _request(server, path, payload=missing_baseline)[0] == 400
     assert json.loads(_request(server, audit_path)[1])["total"] == 0
     assert not list(tmp_path.glob("zone-overrides-*.json"))
 
     confirmed = {**payload, "confirm": True}
     with capture_logs() as logs:
         assert _request(server, path, payload=confirmed)[0] == 200
-        assert _request(server, path, payload=confirmed)[0] == 200
+        assert _request(server, path, payload={**confirmed, "previous_points": SQUARE})[0] == 200
     logged, = [row for row in logs if row["event"] == "zone_calibrated"]
     item, = json.loads(_request(server, audit_path)[1])["items"]
     assert (item["camera_id"], item["zone_id"]) == (CAM, ZONE)
@@ -126,13 +141,32 @@ def test_calibration_requires_pause_and_explicit_confirmation_and_audits_changes
     assert all(logged[key] == value for key, value in data.items())
 
 
+def test_stale_confirmation_requires_review_of_the_current_zone(tmp_path, demo):
+    _, engine, _, server = demo
+    path = f"/api/zones/{CAM}"
+    audit_path = "/api/events?kind=ZONE_CALIBRATION"
+    stale = _confirmed_payload(server, SQUARE)
+    other_tab = {**stale, "points": SQUARE[1:]}
+    assert _request(server, path, payload=other_tab)[0] == 200
+    file, = tmp_path.glob("zone-overrides-*.json")
+    saved = file.read_bytes()
+    live = engine.zones_for_camera(CAM)
+    status, raw = _request(server, path, payload=stale)
+    assert status == 409
+    assert json.loads(raw)["current"]["points"] == other_tab["points"]
+    assert file.read_bytes() == saved
+    assert engine.zones_for_camera(CAM) == live
+    assert json.loads(_request(server, audit_path)[1])["total"] == 1
+    assert _request(server, path, payload=_confirmed_payload(server, SQUARE))[0] == 200
+
+
 @pytest.mark.parametrize("existing_override", [False, True])
 def test_failed_audit_keeps_previous_calibration(tmp_path, demo, monkeypatch, existing_override):
     _, engine, _, server = demo
     path = f"/api/zones/{CAM}"
     if existing_override:
         assert _request(
-            server, path, payload={"zone_id": ZONE, "points": SQUARE[1:], "confirm": True},
+            server, path, payload=_confirmed_payload(server, SQUARE[1:]),
         )[0] == 200
     previous = {f: f.read_bytes() for f in tmp_path.glob("zone-overrides-*.json")}
     zones_before = engine.zones_for_camera(CAM)
@@ -142,7 +176,7 @@ def test_failed_audit_keeps_previous_calibration(tmp_path, demo, monkeypatch, ex
 
     monkeypatch.setattr(EventStore, "save", fail_save)
     assert _request(
-        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+        server, path, payload=_confirmed_payload(server, SQUARE),
     )[0] == 500
     assert engine.zones_for_camera(CAM) == zones_before
     assert {f: f.read_bytes() for f in tmp_path.glob("zone-overrides-*.json")} == previous
@@ -174,7 +208,7 @@ def test_save_applies_live_and_survives_restart_for_only_the_selected_camera(tmp
 
     engine.operation_active = False
     status, raw = _request(
-        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+        server, path, payload=_confirmed_payload(server, SQUARE),
     )
     assert status == 200
     assert json.loads(raw)["points"] == SQUARE
@@ -223,7 +257,8 @@ def test_invalid_updates_do_not_change_rules_or_disk(
     _, engine, _, server = demo
     before = engine.zones_for_camera(CAM)
     assert _request(
-        server, f"/api/zones/{path}", payload={**payload, "confirm": True}, headers=headers,
+        server, f"/api/zones/{path}",
+        payload={**payload, "confirm": True, "previous_points": []}, headers=headers,
     )[0] == expected
     assert engine.zones_for_camera(CAM) == before
     assert not list(tmp_path.glob("zone-overrides-*.json"))
@@ -344,7 +379,7 @@ def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
     _, engine, _, server = demo
     path = f"/api/zones/{CAM}"
     assert _request(
-        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+        server, path, payload=_confirmed_payload(server, SQUARE),
     )[0] == 200
     file, = tmp_path.glob("zone-overrides-*.json")
     before = file.read_bytes()
@@ -356,7 +391,7 @@ def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
 
     monkeypatch.setattr(Path, "replace", fail_replace)
     assert _request(
-        server, path, payload={"zone_id": ZONE, "points": SQUARE[1:], "confirm": True},
+        server, path, payload=_confirmed_payload(server, SQUARE[1:]),
     )[0] == 500
     assert file.read_bytes() == before
     assert engine.zones_for_camera(CAM) == zones_before

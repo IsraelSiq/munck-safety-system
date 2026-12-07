@@ -41,7 +41,7 @@ from munck_safety.config import DashboardConfig, HealthConfig, ZoneConfig
 from munck_safety.dashboard.store import EventStore
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import CameraHealth, EventKind, SafetyEvent, Severity
-from munck_safety.rules.zone_editor import MAX_ZONE_POINTS, ZoneEditor
+from munck_safety.rules.zone_editor import MAX_ZONE_POINTS, ZoneConflict, ZoneEditor
 
 log = get_logger(__name__)
 
@@ -965,9 +965,19 @@ zoneSave?.addEventListener('click', async () => {
     const response = await fetch('/api/zones/' + session.id, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': CONTROL_TOKEN},
-      body: JSON.stringify({zone_id: zone.zone_id, points: session.points, confirm: true}),
+      body: JSON.stringify({
+        zone_id: zone.zone_id, points: session.points, previous_points: zone.points, confirm: true,
+      }),
     });
     if (!response.ok) {
+      if (response.status === 409 &&
+          response.headers.get('Content-Type')?.startsWith('application/json')) {
+        const {current} = await response.json();
+        session.zones[session.selected] = current;
+        zoneConfirm.checked = false;
+        showZoneMessage('A zona foi alterada. Revise a área atual e confirme novamente.', true);
+        return;
+      }
       const message = [400, 409].includes(response.status)
         ? await response.text() : 'Não foi possível salvar.';
       showZoneMessage(message, true);
@@ -1430,10 +1440,18 @@ class _Handler(BaseHTTPRequestHandler):
                             "text/plain; charset=utf-8",
                         )
                         return
+                    previous_points = payload.pop("previous_points", None)
+                    if not isinstance(previous_points, list):
+                        self._send(400, b"Missing previous_points", "text/plain")
+                        return
                     try:
                         result = self.zone_editor.save(
-                            camera_id, payload, record_change=self._record_zone_calibration,
+                            camera_id, payload, expected_points=previous_points,
+                            record_change=self._record_zone_calibration,
                         )
+                    except ZoneConflict as exc:
+                        self._send_json({"current": exc.current.model_dump()}, status=409)
+                        return
                     except ValueError as exc:
                         self._send(400, str(exc).encode(), "text/plain; charset=utf-8")
                         return
@@ -1690,9 +1708,9 @@ class _Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def _send_json(self, data: object) -> None:
+    def _send_json(self, data: object, *, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False, default=str).encode()
-        self._send(200, body, "application/json; charset=utf-8")
+        self._send(status, body, "application/json; charset=utf-8")
 
     def _send(
         self,
