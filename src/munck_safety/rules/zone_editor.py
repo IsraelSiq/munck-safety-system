@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -76,7 +77,10 @@ class ZoneEditor:
                 for zone_id, zone in self._cameras[camera_id].items()
             ]
 
-    def save(self, camera_id: str, payload: object) -> dict:
+    def save(
+        self, camera_id: str, payload: object,
+        *, record_change: Callable[[ZoneConfig, ZoneConfig], None] | None = None,
+    ) -> dict:
         zones = self._cameras[camera_id]
         if not isinstance(payload, dict) or payload.keys() != {"zone_id", "points"}:
             raise ValueError("Informe a zona e os vértices.")
@@ -86,7 +90,8 @@ class ZoneEditor:
         edited = self._with_points(zones[zone_id], payload["points"])
         with self._lock:
             previous = self._overrides.get(camera_id, {})
-            if edited != previous.get(zone_id, zones[zone_id]):
+            old = previous.get(zone_id, zones[zone_id])
+            if edited != old:
                 updated = {**previous, zone_id: edited}
                 record = {
                     "source_fingerprint": self._sources[camera_id],
@@ -96,11 +101,25 @@ class ZoneEditor:
                     },
                 }
                 records = {**self._records, camera_id: record}
+                had_file = self._path.exists()
                 self._write(records)
+                try:
+                    if record_change is not None:
+                        record_change(old, edited)
+                except Exception:
+                    if had_file:
+                        self._write(self._records)
+                    else:
+                        self._path.unlink()
+                    raise
                 self._engine.replace_zone(edited)
                 self._records = records
                 self._overrides[camera_id] = updated
         return edited.model_dump()
+
+    @staticmethod
+    def area(zone: ZoneConfig) -> float:
+        return Polygon([(p.x, p.y) for p in zone.points]).area
 
     def _load(self) -> tuple[dict[str, object], dict[str, dict[str, ZoneConfig]]]:
         try:

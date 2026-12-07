@@ -100,11 +100,17 @@ cobre a apresentação nominal com vídeos sintéticos, não os outros perfis.
 
 ### Editar zonas N1/N2 no dashboard
 
-No cartão da câmera, escolha **Editar zonas** e selecione o polígono N1 (atenção)
-ou N2 (perigo). Use a imagem congelada para arrastar os vértices existentes ou
-clique em **Redesenhar** e marque os vértices em ordem. **Salvar zona** aplica o
-novo contorno aos próximos frames, sem reiniciar o app. Salve cada polígono
-separadamente.
+O editor e o JPEG bruto ficam desativados por padrão. Para permitir calibração,
+defina `"zone_editor_enabled": true` no objeto `dashboard` do perfil. Se precisar
+pausar pelo dashboard, habilite também `"allow_operation_toggle": true`.
+
+Pause a operação antes de editar. No cartão da câmera, escolha **Editar zonas**,
+selecione N1 (atenção) ou N2 (perigo) e ajuste os vértices na imagem congelada,
+ou clique em **Redesenhar**. Compare as áreas atual e proposta (percentual da
+imagem, não metros quadrados), confira o aviso de redução e confirme a mudança
+antes de clicar em **Salvar zona**. O novo contorno vale imediatamente; reative
+a operação para retomar os alertas. Cada mudança salva gera um evento
+`ZONE_CALIBRATION` no SQLite com câmera, zona, vértices e áreas antes/depois.
 
 As alterações ficam na pasta de evidências, separadas por perfil e por câmera.
 Use o mesmo `--config` e a mesma pasta de evidências para reutilizá-las após

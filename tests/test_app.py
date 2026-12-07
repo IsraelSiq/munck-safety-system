@@ -108,8 +108,8 @@ def test_main_wires_evidence_dir_to_components(
         assert set_operation_active is None
         assert callable(get_active_alerts)
         assert callable(get_model_available)
-        assert zone_editor.has_camera(poc_config.cameras[0].camera_id)
-        assert callable(zone_frame)
+        assert zone_editor is None
+        assert zone_frame is None
         observed["dashboard_artifacts"] = artifacts_dir
         return dashboard
 

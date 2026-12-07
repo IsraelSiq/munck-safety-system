@@ -180,8 +180,8 @@ def main(argv=None) -> int:
                 ),
                 get_active_alerts=engine.active_alerts,
                 get_model_available=_get_model_available,
-                zone_editor=zone_editor,
-                zone_frame=_get_zone_frame,
+                zone_editor=zone_editor if cfg.dashboard.zone_editor_enabled else None,
+                zone_frame=_get_zone_frame if cfg.dashboard.zone_editor_enabled else None,
             )
             dashboard.start()
 
@@ -290,8 +290,9 @@ def main(argv=None) -> int:
                     if dashboard or args.show_preview else []
                 )
                 if dashboard:
-                    with zone_frames_lock:
-                        zone_frames[frame.camera_id] = frame.image
+                    if cfg.dashboard.zone_editor_enabled:
+                        with zone_frames_lock:
+                            zone_frames[frame.camera_id] = frame.image
                     _push_frame_to_dashboard(
                         dashboard, frame.image, frame.camera_id, detections, zones
                     )

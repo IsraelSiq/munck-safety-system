@@ -25,11 +25,12 @@ JPEG = b"camera JPEG"
 
 
 @contextmanager
-def _dashboard(tmp_path, cfg, editor):
+def _dashboard(tmp_path, cfg, editor, engine):
     store = EventStore(str(tmp_path / "events.db"), retention_days=7)
     server = DashboardServer(
         store, cfg.dashboard, str(tmp_path), zone_editor=editor,
         zone_frame=lambda camera_id: JPEG if camera_id == CAM else None,
+        get_operation_active=lambda: engine.operation_active,
     )
     server.start()
     try:
@@ -64,11 +65,87 @@ def _request(server, path, *, payload=None, headers=None):
 def demo(tmp_path):
     cfg = Config.from_file(PROFILE)
     cfg.dashboard.port = 0
+    cfg.dashboard.zone_editor_enabled = True
     events = []
     engine = RulesEngine(cfg.rules, cfg.zones, on_event=events.append, clock=lambda: 0.0)
     editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
-    with _dashboard(tmp_path, cfg, editor) as server:
+    with _dashboard(tmp_path, cfg, editor, engine) as server:
         yield cfg, engine, events, server
+
+
+def test_default_dashboard_does_not_expose_calibration(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    assert not cfg.dashboard.zone_editor_enabled
+    cfg.dashboard.port = 0
+    engine = RulesEngine(cfg.rules, cfg.zones)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
+    path = f"/api/zones/{CAM}"
+    with _dashboard(tmp_path, cfg, editor, engine) as server:
+        assert b'<dialog class="zone-dialog"' not in _request(server, "/")[1]
+        assert "zone_editor" not in json.loads(_request(server, "/api/summary")[1])
+        assert _request(server, f"/api/zone-frame/{CAM}")[0] == 404
+        assert _request(server, path)[0] == 404
+        assert _request(server, path, payload={"confirm": True})[0] == 404
+    assert not list(tmp_path.glob("zone-overrides-*.json"))
+
+
+def test_calibration_requires_pause_and_explicit_confirmation_and_audits_changes(tmp_path, demo):
+    _, engine, _, server = demo
+    path = f"/api/zones/{CAM}"
+    audit_path = "/api/events?kind=ZONE_CALIBRATION"
+    payload = {"zone_id": ZONE, "points": SQUARE}
+    original = next(z for z in json.loads(_request(server, path)[1]) if z["zone_id"] == ZONE)
+    assert b'id="zone-confirm"' in _request(server, "/")[1]
+    assert json.loads(_request(server, "/api/summary")[1])["zone_editor"] is True
+    engine.operation_active = True
+    assert _request(server, path, payload={**payload, "confirm": True})[0] == 409
+    engine.operation_active = False
+    for confirm in ({}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}):
+        assert _request(server, path, payload={**payload, **confirm})[0] == 400
+    assert json.loads(_request(server, audit_path)[1])["total"] == 0
+    assert not list(tmp_path.glob("zone-overrides-*.json"))
+
+    confirmed = {**payload, "confirm": True}
+    with capture_logs() as logs:
+        assert _request(server, path, payload=confirmed)[0] == 200
+        assert _request(server, path, payload=confirmed)[0] == 200
+    logged, = [row for row in logs if row["event"] == "zone_calibrated"]
+    item, = json.loads(_request(server, audit_path)[1])["items"]
+    assert (item["camera_id"], item["zone_id"]) == (CAM, ZONE)
+    data = json.loads(item["message"])
+    assert data["old_points"] == original["points"]
+    assert data["new_points"] == SQUARE
+    old_points = original["points"]
+    expected_area = abs(sum(
+        p["x"] * q["y"] - q["x"] * p["y"]
+        for p, q in zip(old_points, old_points[1:] + old_points[:1], strict=True)
+    )) / 2
+    assert data["old_area"] == pytest.approx(expected_area)
+    assert data["new_area"] == pytest.approx(0.16)
+    assert logged["camera_id"] == CAM
+    assert all(logged[key] == value for key, value in data.items())
+
+
+@pytest.mark.parametrize("existing_override", [False, True])
+def test_failed_audit_keeps_previous_calibration(tmp_path, demo, monkeypatch, existing_override):
+    _, engine, _, server = demo
+    path = f"/api/zones/{CAM}"
+    if existing_override:
+        assert _request(
+            server, path, payload={"zone_id": ZONE, "points": SQUARE[1:], "confirm": True},
+        )[0] == 200
+    previous = {f: f.read_bytes() for f in tmp_path.glob("zone-overrides-*.json")}
+    zones_before = engine.zones_for_camera(CAM)
+
+    def fail_save(*args, **kwargs):
+        raise OSError("falha de auditoria simulada")
+
+    monkeypatch.setattr(EventStore, "save", fail_save)
+    assert _request(
+        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+    )[0] == 500
+    assert engine.zones_for_camera(CAM) == zones_before
+    assert {f: f.read_bytes() for f in tmp_path.glob("zone-overrides-*.json")} == previous
 
 
 def test_save_applies_live_and_survives_restart_for_only_the_selected_camera(tmp_path, demo):
@@ -95,11 +172,15 @@ def test_save_applies_live_and_survives_restart_for_only_the_selected_camera(tmp
     other_alerts = [alert for alert in engine.active_alerts() if alert["camera_id"] == OTHER_CAM]
     assert other_alerts
 
-    status, raw = _request(server, path, payload={"zone_id": ZONE, "points": SQUARE})
+    engine.operation_active = False
+    status, raw = _request(
+        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+    )
     assert status == 200
     assert json.loads(raw)["points"] == SQUARE
     assert _request(server, other_path) == (200, other_before)
-    assert engine.active_alerts() == other_alerts
+    assert engine.active_alerts() == []
+    engine.operation_active = True
     for _ in range(cfg.rules.confirmation_frames):
         assert engine.process([first], CAM)[ZONE] == {first.track_id}
     starts = [(e.camera_id, e.zone_id) for e in events if e.kind == EventKind.INTRUSION_START]
@@ -141,7 +222,9 @@ def test_invalid_updates_do_not_change_rules_or_disk(
 ):
     _, engine, _, server = demo
     before = engine.zones_for_camera(CAM)
-    assert _request(server, f"/api/zones/{path}", payload=payload, headers=headers)[0] == expected
+    assert _request(
+        server, f"/api/zones/{path}", payload={**payload, "confirm": True}, headers=headers,
+    )[0] == expected
     assert engine.zones_for_camera(CAM) == before
     assert not list(tmp_path.glob("zone-overrides-*.json"))
 
@@ -260,7 +343,9 @@ def test_missing_zone_in_profile_is_skipped_with_warning(tmp_path):
 def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
     _, engine, _, server = demo
     path = f"/api/zones/{CAM}"
-    assert _request(server, path, payload={"zone_id": ZONE, "points": SQUARE})[0] == 200
+    assert _request(
+        server, path, payload={"zone_id": ZONE, "points": SQUARE, "confirm": True},
+    )[0] == 200
     file, = tmp_path.glob("zone-overrides-*.json")
     before = file.read_bytes()
     zones_before = engine.zones_for_camera(CAM)
@@ -270,7 +355,9 @@ def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
         raise OSError("falha de gravação simulada")
 
     monkeypatch.setattr(Path, "replace", fail_replace)
-    assert _request(server, path, payload={"zone_id": ZONE, "points": SQUARE[1:]})[0] == 500
+    assert _request(
+        server, path, payload={"zone_id": ZONE, "points": SQUARE[1:], "confirm": True},
+    )[0] == 500
     assert file.read_bytes() == before
     assert engine.zones_for_camera(CAM) == zones_before
     assert set(tmp_path.iterdir()) == files_before

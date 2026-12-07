@@ -107,6 +107,7 @@ class DashboardConfig(BaseModel):
     db_path: str = "artifacts/events.db"      # SQLite
     page_size: int = 50
     allow_operation_toggle: bool = False      # opt-in explícito (ex.: perfil demo)
+    zone_editor_enabled: bool = False
 
     @model_validator(mode="after")
     def _loopback_only(self) -> DashboardConfig:
