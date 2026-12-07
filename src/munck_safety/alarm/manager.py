@@ -34,6 +34,8 @@ _ALARM_KINDS    = {EventKind.INTRUSION_START}
 # Nível 1 — Atenção: só registro em log (sem som, sem parar operação)
 _ATTENTION_KINDS = {EventKind.ATTENTION_START}
 _SNAPSHOT_KINDS = {EventKind.INTRUSION_START, EventKind.MODEL_UNAVAILABLE}
+ALERT_SNAPSHOT_MAX_EDGE = 640
+ALERT_SNAPSHOT_JPEG_QUALITY = 70
 
 # Snapshots ficam em subdiretório próprio, separados do SQLite e do JSONL.
 SNAPSHOT_DIRNAME = "snapshots"
@@ -50,6 +52,7 @@ _SNAPSHOT_WRITE_FLAGS = (
     os.O_WRONLY | os.O_CREAT | os.O_EXCL
     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 )
+_LOG_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 class AlarmManager:
@@ -183,7 +186,17 @@ class AlarmManager:
             ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%f")
             cam = _UNSAFE_NAME_CHARS.sub("_", event.camera_id or "unknown")
             name = f"snapshot_{ts}_{cam}_{event.kind.value}.jpg"
-            ok, buf = cv2.imencode(".jpg", event.frame)
+            height, width = event.frame.shape[:2]
+            longest = max(height, width)
+            if longest > ALERT_SNAPSHOT_MAX_EDGE:
+                scale = ALERT_SNAPSHOT_MAX_EDGE / longest
+                size = (max(1, round(width * scale)), max(1, round(height * scale)))
+                image = cv2.resize(event.frame, size, interpolation=cv2.INTER_AREA)
+            else:
+                image = event.frame.copy()
+            ok, buf = cv2.imencode(
+                ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, ALERT_SNAPSHOT_JPEG_QUALITY],
+            )
             if not ok:
                 log.warning("snapshot_error", file=name, error="cv2.imencode returned False")
                 return None
@@ -195,8 +208,12 @@ class AlarmManager:
         return None
 
     def _log_event(self, event: SafetyEvent) -> None:
+        try:
+            ts = datetime.fromtimestamp(getattr(event, "timestamp", None), tz=timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            ts = datetime.now(tz=timezone.utc)
         record = {
-            "ts": datetime.now(tz=timezone.utc).isoformat(),
+            "ts": ts.isoformat(),
             "kind": event.kind.value,
             "severity": event.severity.value,
             "camera_id": event.camera_id,
@@ -205,8 +222,15 @@ class AlarmManager:
             "message": event.message,
         }
         try:
-            with self._log_lock, self._log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            with self._log_lock:
+                if _is_redirected(self._artifacts) or (
+                    not _LOG_NOFOLLOW and self._log_path.is_symlink()
+                ):
+                    raise OSError(errno.ELOOP, "log de eventos redirecionado")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | _LOG_NOFOLLOW
+                fd = os.open(self._log_path, flags, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception as exc:
             log.warning("event_log_error", error=str(exc))
 
@@ -265,39 +289,33 @@ class AlarmManager:
 
     def _purge_event_log(self, cutoff_ts: float) -> int:
         with self._log_lock:
-            if self._log_path.is_symlink() or not self._log_path.is_file():
-                return 0
-            kept: list[str] = []
+            tmp = None
             removed = 0
             try:
-                with self._log_path.open(encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        if _record_ts(line) >= cutoff_ts:
-                            kept.append(line)
+                if (
+                    _is_redirected(self._artifacts)
+                    or self._log_path.is_symlink()
+                    or not self._log_path.is_file()
+                ):
+                    return 0
+                fd, tmp = tempfile.mkstemp(dir=self._artifacts, prefix=".events.jsonl.")
+                with os.fdopen(fd, "wb") as kept, self._log_path.open("rb") as source:
+                    for line in source:
+                        if _record_ts(line.decode("utf-8", errors="replace")) >= cutoff_ts:
+                            kept.write(line)
                         else:
                             removed += 1
+                if removed:
+                    os.replace(tmp, self._log_path)
+                    tmp = None
             except OSError as exc:
                 log.warning("event_log_purge_failed", error=type(exc).__name__)
                 return 0
-            if not removed:
-                return 0
-            try:
-                self._rewrite_event_log(kept)
-            except OSError as exc:
-                log.warning("event_log_purge_failed", error=type(exc).__name__)
-                return 0
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        os.unlink(tmp)
             return removed
-
-    def _rewrite_event_log(self, lines: list[str]) -> None:
-        fd, tmp = tempfile.mkstemp(dir=self._artifacts, prefix=".events.jsonl.")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.writelines(lines)
-            os.replace(tmp, self._log_path)
-        except BaseException:
-            with suppress(OSError):
-                os.unlink(tmp)
-            raise
 
     def _init_sound(self) -> str:
         """Detecta o melhor backend de som disponível."""
@@ -354,5 +372,5 @@ def _record_ts(line: str) -> float:
     """Timestamp de uma linha JSONL; linhas ilegíveis contam como expiradas."""
     try:
         return datetime.fromisoformat(json.loads(line)["ts"]).timestamp()
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
         return float("-inf")

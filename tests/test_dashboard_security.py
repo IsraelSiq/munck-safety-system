@@ -9,6 +9,8 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -411,6 +413,190 @@ def test_s6_lote_expirado_removido_e_atual_preservado(tmp_path, quiet_alarm):
     assert b"cam_old" not in (artifacts / "events.db").read_bytes()
     purged = next(e for e in logs if e["event"] == "artifacts_purged")
     assert purged["snapshots"] == 2 and purged["jsonl_records"] == 1
+
+
+def test_retention_uses_one_cutoff_and_keeps_the_boundary(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.app as app
+
+    retention_days = 7
+    now = 2_000_000_000.0
+    cutoff = now - retention_days * 86400
+    clock = Mock(side_effect=[now, now + 1])
+    monkeypatch.setattr(app, "time", SimpleNamespace(time=clock))
+    store = EventStore(str(tmp_path / "events.db"), retention_days=retention_days)
+    monkeypatch.setattr(store, "_cutoff", lambda: cutoff + 1)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    snapshots = tmp_path / "snapshots"
+    for camera_id, ts in [("old", cutoff - 0.5), ("boundary", cutoff), ("fresh", cutoff + 1)]:
+        alarm.handle(_event(camera_id=camera_id, timestamp=ts))
+        snap, = snapshots.glob(f"*_{camera_id}_INTRUSION_START.jpg")
+        _backdate(snap, ts)
+
+    checkpoint = store._checkpoint_wal
+
+    def checkpoint_after_cutoff():
+        clock.assert_called_once_with()
+        checkpoint()
+
+    monkeypatch.setattr(store, "_checkpoint_wal", checkpoint_after_cutoff)
+    app._purge_expired(store, alarm, retention_days)
+
+    clock.assert_called_once_with()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT camera_id FROM events ORDER BY ts").fetchall() == [
+            ("boundary",), ("fresh",),
+        ]
+    rows = (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(row)["camera_id"] for row in rows] == ["boundary", "fresh"]
+    assert not list(snapshots.glob("*_old_*.jpg"))
+    assert list(snapshots.glob("*_boundary_*.jpg"))
+    assert list(snapshots.glob("*_fresh_*.jpg"))
+
+
+def test_runtime_jsonl_and_sqlite_use_the_same_event_timestamp(tmp_path, quiet_alarm):
+    store = EventStore(str(tmp_path / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    ts = 1_700_000_000.125
+
+    alarm.handle(_event(timestamp=ts))
+
+    record = json.loads((tmp_path / "events.jsonl").read_text(encoding="utf-8"))
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT ts, ts_iso FROM events").fetchone() == (
+            ts, record["ts"],
+        )
+    assert record["ts"] == "2023-11-14T22:13:20.125000+00:00"
+
+
+@pytest.mark.parametrize("timestamp", [None, float("nan"), float("inf")])
+def test_runtime_jsonl_falls_back_for_invalid_timestamp(tmp_path, quiet_alarm, timestamp):
+    from datetime import datetime
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    before = time.time()
+    alarm.handle(_event(timestamp=timestamp))
+    record = json.loads((tmp_path / "events.jsonl").read_text(encoding="utf-8"))
+    assert before - 1e-6 <= datetime.fromisoformat(record["ts"]).timestamp() <= time.time()
+
+
+def test_jsonl_purge_does_not_replace_when_nothing_expired(tmp_path, quiet_alarm, monkeypatch):
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    alarm.handle(_event(timestamp=3600))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+    replace = Mock()
+    monkeypatch.setattr(os, "replace", replace)
+
+    alarm.purge_older_than(3600)
+
+    replace.assert_not_called()
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".events.jsonl.*"))
+
+
+def test_jsonl_purge_streams_and_preserves_original_on_failure(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.alarm.manager as manager
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    alarm.handle(_event(timestamp=3600, message="x" * 16384))
+    alarm.handle(_event(timestamp=0))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+    parse_ts = manager._record_ts
+
+    def fail_on_second_line(line):
+        ts = parse_ts(line)
+        if ts == 0:
+            temp, = tmp_path.glob(".events.jsonl.*")
+            assert temp.stat().st_size > 0
+            raise OSError("falha durante a limpeza")
+        return ts
+
+    monkeypatch.setattr(manager, "_record_ts", fail_on_second_line)
+    with capture_logs() as logs:
+        alarm.purge_older_than(3600)
+
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".events.jsonl.*"))
+    assert any(e["event"] == "event_log_purge_failed" for e in logs)
+
+
+@pytest.mark.parametrize("nofollow", [True, False])
+def test_jsonl_append_rejects_replaced_symlink(tmp_path, quiet_alarm, monkeypatch, nofollow):
+    import munck_safety.alarm.manager as manager
+
+    flag = getattr(os, "O_NOFOLLOW", 0) if nofollow else 0
+    if nofollow and not flag:
+        pytest.skip("O_NOFOLLOW indisponível")
+    monkeypatch.setattr(manager, "_LOG_NOFOLLOW", flag)
+    artifacts = tmp_path / "artifacts"
+    store = EventStore(str(artifacts / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    alarm.handle(_event())
+    path = artifacts / "events.jsonl"
+    outside = tmp_path / "outside.jsonl"
+    outside.write_bytes(b"unchanged\n")
+    path.unlink()
+    path.symlink_to(outside)
+
+    with capture_logs() as logs:
+        assert alarm.handle(_event()) is not None
+
+    assert outside.read_bytes() == b"unchanged\n"
+    assert any(e["event"] == "event_log_error" for e in logs)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "jpg", "jsonl"])
+def test_retention_isolates_backend_failures(tmp_path, quiet_alarm, monkeypatch, backend):
+    import sqlite3
+
+    from munck_safety.app import _purge_expired
+
+    store = EventStore(str(tmp_path / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    alarm.handle(_event(camera_id="old", timestamp=0))
+    old, = (tmp_path / "snapshots").iterdir()
+    _backdate(old, 0)
+    alarm.handle(_event(camera_id="fresh"))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+
+    if backend == "sqlite":
+        monkeypatch.setattr(store, "purge_old", Mock(side_effect=sqlite3.OperationalError))
+        warning = "event_purge_failed"
+    elif backend == "jpg":
+        unlink = os.unlink
+
+        def deny_snapshot(name, **kwargs):
+            if Path(name).name == old.name:
+                raise PermissionError("snapshot bloqueado")
+            unlink(name, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", deny_snapshot)
+        warning = "snapshot_purge_failed"
+    else:
+        def deny_replacement(source, destination):
+            assert Path(source).parent == tmp_path
+            assert Path(source).read_bytes() == original.splitlines(keepends=True)[1]
+            assert destination == path
+            raise PermissionError("log bloqueado")
+
+        monkeypatch.setattr(os, "replace", deny_replacement)
+        warning = "event_log_purge_failed"
+
+    with capture_logs() as logs:
+        _purge_expired(store, alarm, retention_days=7)
+
+    assert any(e["event"] == warning for e in logs)
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE ts = 0").fetchone() == (
+            int(backend == "sqlite"),
+        )
+    assert old.exists() == (backend == "jpg")
+    assert path.read_bytes() == (
+        original if backend == "jsonl" else original.splitlines(keepends=True)[1]
+    )
+    assert not list(tmp_path.glob(".events.jsonl.*"))
 
 
 def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monkeypatch):

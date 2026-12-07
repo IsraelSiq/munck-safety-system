@@ -123,12 +123,13 @@ class EventStore:
             if cursor.rowcount != 1:
                 raise ValueError("Evento de calibração não encontrado.")
 
-    def purge_old(self) -> int:
-        """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
-        cutoff = self._cutoff()
+    def purge_old(self, cutoff_ts: float | None = None) -> int:
+        """Remove eventos anteriores ao corte (por padrão, retention_days atrás)."""
+        if cutoff_ts is None:
+            cutoff_ts = self._cutoff()
         with self._conn() as conn:
             conn.execute("PRAGMA secure_delete=ON")
-            cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+            cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff_ts,))
             removed = cur.rowcount
         # Sempre: um checkpoint que um leitor bloqueou fica para o ciclo seguinte.
         self._checkpoint_wal()

@@ -175,11 +175,13 @@ desligado por padrão. Não controla o Munck, a captura nem a inferência de pes
   reúne os três na mesma pasta. A pasta de evidências e `snapshots/` usam
   permissão só do dono (0700) e não podem ser links simbólicos.
 - Snapshots são gravados em `INTRUSION_START` (N2) e `MODEL_UNAVAILABLE`, quando há frame e
-  `alarm.save_snapshots` está ligado. JPGs de versões anteriores na raiz da pasta
-  são movidos para `snapshots/` na partida.
+  `alarm.save_snapshots` está ligado. O JPG de registro usa qualidade 70 e no máximo
+  640 px no lado maior, sem ampliar a imagem nem alterar o frame de detecção.
+  JPGs legados na raiz da pasta são movidos para `snapshots/` na partida.
 - `dashboard.retention_days` (padrão 30, mínimo 1) vale para eventos do SQLite,
-  snapshots e linhas do JSONL. O descarte roda na partida e depois a cada hora;
-  as leituras do dashboard já ignoram eventos vencidos mesmo antes do descarte.
+  snapshots e linhas do JSONL, com um único instante de corte por ciclo. O
+  descarte roda na partida e depois a cada hora; as leituras do dashboard já
+  ignoram eventos vencidos mesmo antes do descarte.
 - `artifacts/` e `videos/` estão no `.gitignore`.
 
 ## ⚙️ Configuração de Zonas
