@@ -1010,6 +1010,8 @@ function addLog(ts, type, msg, cam, track) {
     const audit = JSON.parse(msg);
     msg = audit.zone_id + ' · Área do quadro: ' + zoneAreaPercent.format(audit.old_area) +
       ' → ' + zoneAreaPercent.format(audit.new_area);
+    if (audit.status === 'not_applied') msg += ' · Não aplicada (falha de gravação).';
+    if (audit.status === 'pending') msg += ' · Resultado não confirmado.';
   }
   div.append(
     textSpan('time', ts),
@@ -1447,7 +1449,7 @@ class _Handler(BaseHTTPRequestHandler):
                     try:
                         result = self.zone_editor.save(
                             camera_id, payload, expected_points=previous_points,
-                            record_change=self._record_zone_calibration,
+                            audit_change=self._audit_zone_calibration,
                         )
                     except ZoneConflict as exc:
                         self._send_json({"current": exc.current.model_dump()}, status=409)
@@ -1472,13 +1474,15 @@ class _Handler(BaseHTTPRequestHandler):
             with suppress(Exception):
                 self._send(500, b"Internal server error", "text/plain")
 
-    def _record_zone_calibration(self, old: ZoneConfig, new: ZoneConfig) -> None:
+    @contextmanager
+    def _audit_zone_calibration(self, old: ZoneConfig, new: ZoneConfig) -> Iterator[None]:
         details = {
             "zone_id": new.zone_id,
             "old_points": [p.model_dump() for p in old.points],
             "new_points": [p.model_dump() for p in new.points],
             "old_area": ZoneEditor.area(old),
             "new_area": ZoneEditor.area(new),
+            "status": "pending",
         }
         event = SafetyEvent(
             kind=EventKind.ZONE_CALIBRATION, severity=Severity.INFO,
@@ -1486,12 +1490,31 @@ class _Handler(BaseHTTPRequestHandler):
             message=json.dumps(details, separators=(",", ":")),
         )
         event_id = self.store.save(event)
-        log.info("zone_calibrated", camera_id=new.camera_id, **details)
+        try:
+            yield
+        except Exception as exc:
+            details["status"] = "not_applied"
+            log.warning("zone_calibration_failed", audit_id=event_id, error=str(exc),
+                        camera_id=new.camera_id, **details)
+            raise
+        else:
+            details["status"] = "applied"
+            log.info("zone_calibrated", camera_id=new.camera_id, **details)
+        finally:
+            self._finish_zone_audit(event_id, event, details)
+
+    def _finish_zone_audit(self, event_id: int, event: SafetyEvent, details: dict) -> None:
+        message = json.dumps(details, separators=(",", ":"))
+        try:
+            self.store.update_calibration_message(event_id, message)
+        except Exception as exc:
+            log.warning("zone_calibration_status_error", audit_id=event_id, error=str(exc))
+            message = event.message
         with suppress(Exception):
             sse_broker.publish({
                 "id": event_id, "kind": event.kind.value, "severity": event.severity.value,
                 "ts": datetime.fromtimestamp(event.timestamp, tz=timezone.utc).isoformat(),
-                "camera_id": new.camera_id, "zone_id": new.zone_id, "message": event.message,
+                "camera_id": event.camera_id, "zone_id": event.zone_id, "message": message,
             })
 
     def _same_origin_post(self) -> bool:

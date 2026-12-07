@@ -111,6 +111,8 @@ imagem, não metros quadrados), confira o aviso de redução e confirme a mudan�
 antes de clicar em **Salvar zona**. O novo contorno vale imediatamente; reative
 a operação para retomar os alertas. Cada mudança salva gera um evento
 `ZONE_CALIBRATION` no SQLite com câmera, zona, vértices e áreas antes/depois.
+O registro é gravado antes da troca do arquivo e indica se a alteração foi
+aplicada, não aplicada ou ficou com resultado pendente.
 
 As alterações ficam na pasta de evidências, separadas por perfil e por câmera.
 Use o mesmo `--config` e a mesma pasta de evidências para reutilizá-las após

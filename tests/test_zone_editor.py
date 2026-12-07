@@ -130,6 +130,7 @@ def test_calibration_requires_pause_and_explicit_confirmation_and_audits_changes
     data = json.loads(item["message"])
     assert data["old_points"] == original["points"]
     assert data["new_points"] == SQUARE
+    assert data["status"] == "applied"
     old_points = original["points"]
     expected_area = abs(sum(
         p["x"] * q["y"] - q["x"] * p["y"]
@@ -174,7 +175,11 @@ def test_failed_audit_keeps_previous_calibration(tmp_path, demo, monkeypatch, ex
     def fail_save(*args, **kwargs):
         raise OSError("falha de auditoria simulada")
 
+    def no_replace(*args):
+        pytest.fail("Não substitua o override antes de gravar a auditoria.")
+
     monkeypatch.setattr(EventStore, "save", fail_save)
+    monkeypatch.setattr(Path, "replace", no_replace)
     assert _request(
         server, path, payload=_confirmed_payload(server, SQUARE),
     )[0] == 500
@@ -386,7 +391,11 @@ def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
     zones_before = engine.zones_for_camera(CAM)
     files_before = set(tmp_path.iterdir())
 
+    observed = []
+
     def fail_replace(*args):
+        audit = server._store.query(kind="ZONE_CALIBRATION")["items"]
+        observed.extend(json.loads(item["message"]) for item in audit)
         raise OSError("falha de gravação simulada")
 
     monkeypatch.setattr(Path, "replace", fail_replace)
@@ -396,3 +405,11 @@ def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
     assert file.read_bytes() == before
     assert engine.zones_for_camera(CAM) == zones_before
     assert set(tmp_path.iterdir()) == files_before
+    pending, applied = observed
+    assert pending["status"] == "pending"
+    assert pending["new_points"] == SQUARE[1:]
+    assert applied["status"] == "applied"
+    pending["status"] = "not_applied"
+    audit_path = "/api/events?kind=ZONE_CALIBRATION"
+    items = json.loads(_request(server, audit_path)[1])["items"]
+    assert [json.loads(item["message"]) for item in items] == [pending, applied]

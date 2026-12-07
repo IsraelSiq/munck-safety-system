@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -21,6 +22,7 @@ log = get_logger(__name__)
 MAX_ZONE_POINTS = 64
 _LEVEL_LABELS = {"attention": "N1 — Atenção", "critical": "N2 — Perigo"}
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
+_AuditChange = Callable[[ZoneConfig, ZoneConfig], AbstractContextManager[None]]
 
 
 def _source_fingerprint(source: str) -> str:
@@ -86,7 +88,7 @@ class ZoneEditor:
     def save(
         self, camera_id: str, payload: object,
         *, expected_points: list[object] | None = None,
-        record_change: Callable[[ZoneConfig, ZoneConfig], None] | None = None,
+        audit_change: _AuditChange | None = None,
     ) -> dict:
         zones = self._cameras[camera_id]
         if not isinstance(payload, dict) or payload.keys() != {"zone_id", "points"}:
@@ -110,17 +112,8 @@ class ZoneEditor:
                     },
                 }
                 records = {**self._records, camera_id: record}
-                had_file = self._path.exists()
-                self._write(records)
-                try:
-                    if record_change is not None:
-                        record_change(old, edited)
-                except Exception:
-                    if had_file:
-                        self._write(self._records)
-                    else:
-                        self._path.unlink()
-                    raise
+                with audit_change(old, edited) if audit_change is not None else nullcontext():
+                    self._write(records)
                 self._engine.replace_zone(edited)
                 self._records = records
                 self._overrides[camera_id] = updated
