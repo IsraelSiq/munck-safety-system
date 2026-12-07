@@ -11,6 +11,7 @@ from structlog.testing import capture_logs
 
 from munck_safety.config import Config
 from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.dashboard import server as dashboard_module
 from munck_safety.models import EventKind
 from munck_safety.rules import RulesEngine
 from munck_safety.rules.zone_editor import MAX_ZONE_POINTS, ZoneEditor
@@ -159,6 +160,29 @@ def test_stale_confirmation_requires_review_of_the_current_zone(tmp_path, demo):
     assert engine.zones_for_camera(CAM) == live
     assert json.loads(_request(server, audit_path)[1])["total"] == 1
     assert _request(server, path, payload=_confirmed_payload(server, SQUARE))[0] == 200
+
+
+def test_success_logging_failure_does_not_interrupt_calibration(tmp_path, demo, monkeypatch):
+    cfg, engine, _, server = demo
+    path = f"/api/zones/{CAM}"
+    observed = []
+    expected_points = tuple((point["x"], point["y"]) for point in SQUARE)
+
+    def broken_log(event_name, **details):
+        if event_name == "zone_calibrated":
+            live = next(zone for zone in engine.zones_for_camera(CAM) if zone.zone_id == ZONE)
+            item, = server._store.query(kind="ZONE_CALIBRATION")["items"]
+            observed.append((live.points, json.loads(item["message"])["status"]))
+            raise OSError("falha de log simulada")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard_module.log, "info", broken_log)
+        assert _request(server, path, payload=_confirmed_payload(server, SQUARE))[0] == 200
+    assert observed == [(expected_points, "applied")]
+    assert _zone_points(server) == SQUARE
+    restarted = RulesEngine(cfg.rules, cfg.zones)
+    ZoneEditor(cfg, PROFILE, tmp_path, restarted)
+    assert restarted.zones_for_camera(CAM) == engine.zones_for_camera(CAM)
 
 
 @pytest.mark.parametrize("existing_override", [False, True])

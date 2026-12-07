@@ -1494,22 +1494,25 @@ class _Handler(BaseHTTPRequestHandler):
             yield
         except Exception as exc:
             details["status"] = "not_applied"
-            log.warning("zone_calibration_failed", audit_id=event_id, error=str(exc),
-                        camera_id=new.camera_id, **details)
+            self._finish_zone_audit(event_id, event, details)
+            with suppress(Exception):
+                log.warning("zone_calibration_failed", audit_id=event_id, error=str(exc),
+                            camera_id=new.camera_id, **details)
             raise
         else:
             details["status"] = "applied"
-            log.info("zone_calibrated", camera_id=new.camera_id, **details)
-        finally:
             self._finish_zone_audit(event_id, event, details)
+            with suppress(Exception):
+                log.info("zone_calibrated", camera_id=new.camera_id, **details)
 
     def _finish_zone_audit(self, event_id: int, event: SafetyEvent, details: dict) -> None:
         message = json.dumps(details, separators=(",", ":"))
         try:
             self.store.update_calibration_message(event_id, message)
         except Exception as exc:
-            log.warning("zone_calibration_status_error", audit_id=event_id, error=str(exc))
             message = event.message
+            with suppress(Exception):
+                log.warning("zone_calibration_status_error", audit_id=event_id, error=str(exc))
         with suppress(Exception):
             sse_broker.publish({
                 "id": event_id, "kind": event.kind.value, "severity": event.severity.value,

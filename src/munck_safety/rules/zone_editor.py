@@ -114,9 +114,9 @@ class ZoneEditor:
                 records = {**self._records, camera_id: record}
                 with audit_change(old, edited) if audit_change is not None else nullcontext():
                     self._write(records)
-                self._engine.replace_zone(edited)
-                self._records = records
-                self._overrides[camera_id] = updated
+                    self._engine.replace_zone(edited)
+                    self._records = records
+                    self._overrides[camera_id] = updated
         return edited.model_dump()
 
     @staticmethod
