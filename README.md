@@ -174,9 +174,10 @@ desligado por padrão. Não controla o Munck, a captura nem a inferência de pes
   `dashboard.db_path` define o SQLite separadamente. `--evidence-dir`
   reúne os três na mesma pasta. No POSIX, a pasta de evidências, `snapshots/` e
   a pasta do SQLite devem pertencer ao usuário efetivo e ter modo `0700`.
-  Pastas novas são criadas privadas; pastas existentes fora desse padrão são
-  recusadas, não corrigidas automaticamente. Mova evidências preexistentes para
-  uma pasta privada confiável antes de iniciar. Nenhuma dessas pastas pode ser
+  Na partida, pastas do próprio usuário sem escrita para grupo/outros (por
+  exemplo, `0755`) são ajustadas para `0700`. Pastas graváveis por grupo/outros
+  ou de outro dono são recusadas. Durante a execução, qualquer acesso para
+  grupo/outros também é recusado. Nenhuma dessas pastas pode ser
   um link ou uma junção. Os ancestrais devem pertencer ao usuário ou ao root e
   não permitir escrita por grupo/outros, exceto em diretórios com sticky bit
   (como `/tmp`), onde as entradas do caminho também devem ter dono confiável.

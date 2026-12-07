@@ -1094,7 +1094,7 @@ def test_s6_pastas_e_banco_privados(tmp_path, quiet_alarm):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
-@pytest.mark.parametrize("mode", [0o755, 0o770, 0o777])
+@pytest.mark.parametrize("mode", [0o775, 0o770, 0o777])
 def test_s6_startup_refuses_existing_nonprivate_root_before_sql(tmp_path, monkeypatch, mode):
     import munck_safety.app as app
 
@@ -1109,6 +1109,45 @@ def test_s6_startup_refuses_existing_nonprivate_root_before_sql(tmp_path, monkey
     opened.assert_not_called()
     assert stat.S_IMODE(root.stat().st_mode) == mode
     assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_startup_tightens_readable_evidence_directories(tmp_path):
+    from munck_safety.alarm import prepare_evidence_dir
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    root.chmod(0o755)
+    snapshots = root / "snapshots"
+    snapshots.mkdir()
+    snapshots.chmod(0o750)
+    db_root = tmp_path / "database"
+    db_root.mkdir()
+    db_root.chmod(0o755)
+
+    assert prepare_evidence_dir(str(root)) == (root, snapshots)
+    with closing(EventStore(str(db_root / "events.db"))) as store:
+        assert store.save(_event()) > 0
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (root, snapshots, db_root)] == [
+        0o700, 0o700, 0o700,
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_startup_accepts_inherited_setgid_without_group_access(tmp_path):
+    from munck_safety._evidence import private_directory_stat
+    from munck_safety.alarm import prepare_evidence_dir
+
+    parent = tmp_path / "setgid"
+    parent.mkdir()
+    parent.chmod(0o2755)
+    root = parent / "evidence"
+    root.mkdir(mode=0o700)
+    if stat.S_IMODE(root.stat().st_mode) != 0o2700:
+        pytest.skip("sistema de arquivos não herdou setgid")
+    assert stat.S_IMODE(private_directory_stat(root).st_mode) == 0o2700
+    for path in prepare_evidence_dir(str(root)) + prepare_evidence_dir(str(parent / "new")):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700
 
 
 @pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
@@ -1208,7 +1247,7 @@ def test_s6_runtime_refuses_evidence_after_permissions_change(tmp_path, quiet_al
         alarm = AlarmManager(AlarmConfig(artifacts_dir=str(root)), store)
         alarm.handle(_event(camera_id="before"))
         paths = {path: path.read_bytes() for path in root.iterdir() if path.is_file()}
-        root.chmod(0o777)
+        root.chmod(0o755)
         try:
             with pytest.raises(sqlite3.OperationalError):
                 store.purge_old(time.time())
