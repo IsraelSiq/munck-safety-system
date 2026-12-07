@@ -26,6 +26,9 @@ class ZoneEditor:
         self._cameras: dict[str, dict[str, ZoneConfig]] = {
             cam.camera_id: {} for cam in cfg.cameras
         }
+        self._sources = {
+            cam.camera_id: sha256(cam.source.encode("utf-8")).hexdigest() for cam in cfg.cameras
+        }
         zone_ids = {zone.zone_id for zone in cfg.zones}
         for zone in cfg.zones:
             self._cameras[zone.camera_id][zone.zone_id] = zone
@@ -82,26 +85,33 @@ class ZoneEditor:
             if not self._path.is_file():
                 raise ValueError("caminho da calibração não é um arquivo")
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not all(
-                self.has_camera(camera_id) and isinstance(zones, dict)
-                for camera_id, zones in data.items()
-            ):
+            if not isinstance(data, dict):
                 raise ValueError("calibração inválida")
-            return {
-                camera_id: {
+            overrides = {}
+            for camera_id, entry in data.items():
+                if not self.has_camera(camera_id) or not isinstance(entry, dict):
+                    raise ValueError("calibração inválida")
+                if entry.get("source_fingerprint") != self._sources[camera_id]:
+                    continue
+                zones = entry.get("zones")
+                if not isinstance(zones, dict):
+                    raise ValueError("calibração inválida")
+                overrides[camera_id] = {
                     zone_id: self._with_points(self._cameras[camera_id][zone_id], points)
                     for zone_id, points in zones.items()
                 }
-                for camera_id, zones in data.items()
-            }
+            return overrides
         except (OSError, ValueError, KeyError) as exc:
             raise RuntimeError(f"Não foi possível carregar {self._path.name}: {exc}") from exc
 
     def _write(self, overrides: dict[str, dict[str, ZoneConfig]]) -> None:
         data = {
             camera_id: {
-                zone_id: [point.model_dump() for point in zone.points]
-                for zone_id, zone in zones.items()
+                "source_fingerprint": self._sources[camera_id],
+                "zones": {
+                    zone_id: [point.model_dump() for point in zone.points]
+                    for zone_id, zone in zones.items()
+                },
             }
             for camera_id, zones in overrides.items()
         }

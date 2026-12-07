@@ -161,6 +161,24 @@ def test_missing_level_can_be_drawn_without_changing_existing_zone(tmp_path):
     assert engine.process([person], CAM) == {ZONE: set(), n1["zone_id"]: {person.track_id}}
 
 
+def test_changed_source_discards_only_that_cameras_overrides(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    engine = RulesEngine(cfg.rules, cfg.zones)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
+    other_zone = f"{OTHER_CAM}_critica"
+    original = editor.get(CAM)
+    editor.save(CAM, {"zone_id": ZONE, "points": SQUARE})
+    editor.save(OTHER_CAM, {"zone_id": other_zone, "points": SQUARE})
+
+    cfg.cameras[0].source = "outro-video.mp4"
+    restarted = RulesEngine(cfg.rules, cfg.zones)
+    reloaded = ZoneEditor(cfg, PROFILE, tmp_path, restarted)
+    assert reloaded.get(CAM) == original
+    assert restarted.zones_for_camera(CAM) != engine.zones_for_camera(CAM)
+    assert reloaded.get(OTHER_CAM) == editor.get(OTHER_CAM)
+    assert restarted.zones_for_camera(OTHER_CAM) == engine.zones_for_camera(OTHER_CAM)
+
+
 def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
     _, engine, _, server = demo
     path = f"/api/zones/{CAM}"

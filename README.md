@@ -109,7 +109,8 @@ separadamente.
 As alterações ficam na pasta de evidências, separadas por perfil e por câmera.
 Use o mesmo `--config` e a mesma pasta de evidências para reutilizá-las após
 reiniciar. Uma pasta nova começa com os polígonos originais do perfil, sem
-alterar o JSON da instalação nem a calibração das outras câmeras.
+alterar o JSON da instalação nem a calibração das outras câmeras. Trocar a fonte
+de uma câmera (inclusive por `--source`) não reaproveita sua calibração anterior.
 
 ### 3. Câmera real com dois níveis (1 câmera)
 
