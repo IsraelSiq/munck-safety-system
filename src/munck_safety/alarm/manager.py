@@ -309,7 +309,9 @@ class AlarmManager:
                 if not SNAPSHOT_NAME_RE.fullmatch(entry.name) or linked.get(entry.name) is True:
                     continue
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    info = os.stat(
+                        _at(target, entry.name), dir_fd=_fd(target), follow_symlinks=False,
+                    )
                     if stat.S_ISREG(info.st_mode) and (
                         entry.name in linked or info.st_mtime < cutoff_ts
                     ):

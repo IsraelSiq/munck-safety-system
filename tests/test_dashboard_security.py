@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -764,6 +765,31 @@ def test_snapshot_replaced_after_stat_is_not_deleted(tmp_path, quiet_alarm, monk
     assert not incoming.exists()
     assert candidate.read_bytes() == b"\xff\xd8\xffreplacement"
     assert list(snapshots.iterdir()) == [candidate]
+
+
+def test_snapshot_purge_with_zero_direntry_identity(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.alarm.manager as manager
+
+    monkeypatch.setattr(manager, "_DIR_FD_OK", False)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    candidate = tmp_path / "snapshots" / "snapshot_expired.jpg"
+    candidate.write_bytes(b"\xff\xd8\xff")
+    _backdate(candidate, 3600)
+    info = candidate.stat()
+    windows_stat = SimpleNamespace(
+        st_dev=0, st_ino=0, st_mode=info.st_mode, st_size=info.st_size,
+        st_mtime=info.st_mtime, st_mtime_ns=info.st_mtime_ns,
+    )
+
+    @contextmanager
+    def scandir(path):
+        assert path == candidate.parent
+        yield [SimpleNamespace(name=candidate.name, stat=Mock(return_value=windows_stat))]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    alarm.purge_older_than(7200)
+
+    assert not candidate.exists()
 
 
 def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):
