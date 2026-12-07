@@ -28,7 +28,7 @@ from munck_safety.config import (
 )
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.dashboard.server import _HTML
-from munck_safety.dashboard.store import _sqlite_uri
+from munck_safety.dashboard.store import _open_fd_identities, _sqlite_uri
 from munck_safety.models import EventKind, SafetyEvent, Severity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -714,6 +714,10 @@ def test_evidence_operations_refuse_redirected_roots(
     root_legacy = root / outside_legacy.name
     root_legacy.write_bytes(b"\xff\xd8\xffroot")
     outside_log = (outside / "events.jsonl").read_bytes()
+    outside_db_files = {
+        outside / name: (outside / name).read_bytes()
+        for name in ("events.db", "events.db-wal", "events.db-shm")
+    }
     replaced = root if redirect == "artifacts" else root / "snapshots"
     destination = outside if redirect == "artifacts" else outside / "snapshots"
     replaced.rename(moved)
@@ -727,6 +731,8 @@ def test_evidence_operations_refuse_redirected_roots(
     assert set((outside / "snapshots").iterdir()) == {outside_snap}
     assert outside_legacy.read_bytes() == b"\xff\xd8\xfflegacy"
     assert (outside / "events.jsonl").read_bytes() == outside_log
+    for path, before in outside_db_files.items():
+        assert path.read_bytes() == before
     with outside_store._ro_conn() as conn:
         assert conn.execute("SELECT ts FROM events").fetchall() == [(3600.0,)]
     if redirect == "artifacts":
@@ -766,6 +772,44 @@ def test_snapshot_replaced_after_stat_is_not_deleted(tmp_path, quiet_alarm, monk
     assert not incoming.exists()
     assert candidate.read_bytes() == b"\xff\xd8\xffreplacement"
     assert list(snapshots.iterdir()) == [candidate]
+
+
+def test_sqlite_initial_open_rejects_transient_root_swap(tmp_path, monkeypatch):
+    import sqlite3
+
+    if _open_fd_identities() is None:
+        pytest.skip("enumeração de descritores indisponível")
+    evidence = tmp_path / "evidence"
+    outside = tmp_path / "outside"
+    parked = tmp_path / "parked"
+    foreign_db = outside / "events.db"
+    with closing(EventStore(str(foreign_db))) as foreign:
+        foreign.save(_event(camera_id="foreign", timestamp=2))
+    original = foreign_db.read_bytes()
+    connect = sqlite3.connect
+
+    def connect_during_swap(*args, **kwargs):
+        evidence.rename(parked)
+        try:
+            outside.rename(evidence)
+            try:
+                return connect(*args, **kwargs)
+            finally:
+                evidence.rename(outside)
+        finally:
+            parked.rename(evidence)
+
+    raced_connect = Mock(side_effect=connect_during_swap)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", raced_connect)
+        with pytest.raises(sqlite3.OperationalError, match="redirecionado ou substituído"):
+            EventStore(str(evidence / "events.db"))
+    raced_connect.assert_called_once()
+
+    assert set(outside.iterdir()) == {foreign_db}
+    assert foreign_db.read_bytes() == original
+    with closing(connect(f"{foreign_db.as_uri()}?immutable=1", uri=True)) as conn:
+        assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
 
 
 def test_sqlite_purge_does_not_reopen_database_during_transient_root_swap(tmp_path, monkeypatch):
@@ -1033,6 +1077,8 @@ def test_s6_wal_bloqueado_por_leitor_e_limpo_no_ciclo_seguinte(tmp_path):
     assert not wal.exists() or b"MARCADOR_VENCIDO" not in wal.read_bytes()
     reader.close()
     store.close()
+    assert not wal.exists()
+    assert not Path(f"{db}-shm").exists()
     assert b"MARCADOR_VENCIDO" not in db.read_bytes()
 
 

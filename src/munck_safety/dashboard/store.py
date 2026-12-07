@@ -27,6 +27,8 @@ from munck_safety.models import EventKind, SafetyEvent
 
 log = get_logger(__name__)
 
+_OPEN_LOCK = threading.Lock()
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +56,25 @@ def _sqlite_uri(path: PurePath, mode: str) -> str:
         # SQLite exige autoridade vazia para caminhos UNC.
         uri = uri.replace("file://", "file:////", 1)
     return f"{uri}?mode={mode}"
+
+
+def _open_fd_identities() -> dict[int, tuple[int, int]] | None:
+    for directory in ("/proc/self/fd", "/dev/fd"):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        identities = {}
+        for name in names:
+            if name.isdecimal():
+                fd = int(name)
+                try:
+                    info = os.fstat(fd)
+                except OSError:
+                    continue
+                identities[fd] = (info.st_dev, info.st_ino)
+        return identities
+    return None
 
 
 class _StoredEvent(TypedDict):
@@ -196,6 +217,7 @@ class EventStore:
             try:
                 self._check_db_location()
                 self._truncate_wal(conn)
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
             except sqlite3.Error as exc:
                 log.warning("wal_checkpoint_failed", error=type(exc).__name__)
             finally:
@@ -362,20 +384,31 @@ class EventStore:
         return " WHERE " + " AND ".join(clauses), params
 
     def _open_db(self) -> sqlite3.Connection:
-        self._check_db_location()
-        conn = sqlite3.connect(
-            _sqlite_uri(self._path, "rw"), uri=True, timeout=10, check_same_thread=False,
-        )
+        conn = None
         try:
-            # Não deixe o fechamento remover sidecars por um caminho que pode ter mudado.
-            conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            with _OPEN_LOCK:
+                self._check_db_location()
+                before = _open_fd_identities()
+                conn = sqlite3.connect(
+                    _sqlite_uri(self._path, "rw"), uri=True, timeout=10, check_same_thread=False,
+                )
+                # Não deixe o fechamento remover sidecars por um caminho que pode ter mudado.
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                after = _open_fd_identities()
+            expected = (self._db_stat.st_dev, self._db_stat.st_ino)
+            if before is not None and after is not None and not any(
+                identity == expected and before.get(fd) != identity
+                for fd, identity in after.items()
+            ):
+                raise sqlite3.OperationalError("banco de evidências redirecionado ou substituído")
             self._check_db_location()
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(_SCHEMA)
             self._check_db_location()
         except BaseException:
-            conn.close()
+            if conn is not None:
+                conn.close()
             raise
         log.info("event_store_ready", path=str(self._path))
         return conn
