@@ -98,6 +98,28 @@ O QA ensaiou esse perfil em Chromium, conferindo o loop dos quatro vídeos,
 o histórico com evidências JPG e a pausa e retomada da operação. A aprovação
 cobre a apresentação nominal com vídeos sintéticos, não os outros perfis.
 
+### Editar zonas N1/N2 no dashboard
+
+O editor e o JPEG bruto ficam desativados por padrão. Para permitir calibração,
+defina `"zone_editor_enabled": true` no objeto `dashboard` do perfil. Se precisar
+pausar pelo dashboard, habilite também `"allow_operation_toggle": true`.
+
+Pause a operação antes de editar. No cartão da câmera, escolha **Editar zonas**,
+selecione N1 (atenção) ou N2 (perigo) e ajuste os vértices na imagem congelada,
+ou clique em **Redesenhar**. Compare as áreas atual e proposta (percentual da
+imagem, não metros quadrados), confira o aviso de redução e confirme a mudança
+antes de clicar em **Salvar zona**. O novo contorno vale imediatamente; reative
+a operação para retomar os alertas. Cada mudança salva gera um evento
+`ZONE_CALIBRATION` no SQLite com câmera, zona, vértices e áreas antes/depois.
+O registro é gravado antes da troca do arquivo e indica se a alteração foi
+aplicada, não aplicada ou ficou com resultado pendente.
+
+As alterações ficam na pasta de evidências, separadas por perfil e por câmera.
+Use o mesmo `--config` e a mesma pasta de evidências para reutilizá-las após
+reiniciar. Uma pasta nova começa com os polígonos originais do perfil, sem
+alterar o JSON da instalação nem a calibração das outras câmeras. Trocar a fonte
+de uma câmera (inclusive por `--source`) não reaproveita sua calibração anterior.
+
 ### 3. Câmera real com dois níveis (1 câmera)
 
 ```bash

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from munck_safety.logging_cfg import get_logger
-from munck_safety.models import SafetyEvent
+from munck_safety.models import EventKind, SafetyEvent
 
 log = get_logger(__name__)
 
@@ -113,6 +113,15 @@ class EventStore:
                 ),
             )
             return cur.lastrowid or 0
+
+    def update_calibration_message(self, event_id: int, message: str) -> None:
+        with self._conn() as conn:
+            cursor = conn.execute(
+                "UPDATE events SET message = ? WHERE id = ? AND kind = ?",
+                (message, event_id, EventKind.ZONE_CALIBRATION.value),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Evento de calibração não encontrado.")
 
     def purge_old(self) -> int:
         """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
