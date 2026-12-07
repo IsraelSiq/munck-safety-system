@@ -12,6 +12,9 @@ Endpoints:
   GET  /api/export.csv          → exportação CSV
   GET  /snapshots/<file>        → serve snapshot JPEG registrado em um evento
   GET  /camera/<id>/stream      → MJPEG stream da câmera (frames do YOLO)
+  GET  /api/zone-frame/<id>     → JPEG sem anotações para demarcação
+  GET  /api/zones/<id>          → polígonos de intrusão da câmera
+  POST /api/zones/<id>          → salva um polígono (Control Token)
   GET  /events/stream           → SSE stream de eventos em tempo real
 
 Acesso: somente loopback — sem autenticação nem TLS; não expor à rede.
@@ -27,7 +30,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -37,6 +40,7 @@ from munck_safety.config import DashboardConfig, HealthConfig
 from munck_safety.dashboard.store import EventStore
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import CameraHealth
+from munck_safety.rules.zone_editor import MAX_ZONE_POINTS, ZoneEditor
 
 log = get_logger(__name__)
 
@@ -142,6 +146,44 @@ _HTML = (
   }
   .cam-overlay.show{display:flex}
   .cam-card .cam-status{padding:.35rem .8rem;font-size:.72rem}
+  .cam-tools{display:flex;gap:.45rem;align-items:center}
+  .zone-btn,.zone-dialog select{
+    font:inherit;color:#e2e8f0;background:#1e293b;border:1px solid #64748b;
+    border-radius:.4rem;padding:.4rem .65rem
+  }
+  .zone-btn{cursor:pointer}
+  .zone-btn:disabled{opacity:.5;cursor:default}
+  .cam-tools .zone-btn{font-size:.7rem;padding:.18rem .4rem;white-space:nowrap}
+  .zone-dialog{
+    margin:auto;width:min(58rem,calc(100% - 2rem));max-height:calc(100% - 2rem);
+    color:#e2e8f0;background:#0f172a;border:1px solid #475569;border-radius:.8rem;
+    padding:clamp(.8rem,2vw,1.35rem);box-shadow:0 18px 65px #020617b0
+  }
+  .zone-dialog::backdrop{background:#020617c9}
+  .zone-title,.zone-actions,.zone-toolbar,.zone-legend{
+    display:flex;align-items:center;gap:.65rem;flex-wrap:wrap
+  }
+  .zone-title{justify-content:space-between;margin-bottom:.65rem}
+  .zone-title h2{color:#f8fafc;font-size:1.2rem}
+  .zone-title p,.zone-help{color:#cbd5e1;font-size:.82rem;margin-top:.2rem}
+  .zone-toolbar{margin:.75rem 0;font-size:.85rem}
+  .zone-legend{margin-left:auto;color:#cbd5e1}
+  .zone-legend span::before{
+    display:inline-block;content:'';background:currentColor;width:.65em;height:.65em;
+    border-radius:50%;margin-right:.35rem
+  }
+  .zone-n1{color:#fbbf24}
+  .zone-n2{color:#fb7185}
+  .zone-photo{position:relative;width:fit-content;max-width:100%;margin:auto}
+  .zone-photo img{display:block;width:auto;max-width:100%;max-height:57vh;border-radius:.3rem}
+  .zone-photo svg{
+    position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none
+  }
+  .zone-photo svg [data-vertex]{cursor:grab}
+  .zone-actions{margin-top:.75rem}
+  .zone-save{margin-left:auto;background:#1d4ed8;border-color:#60a5fa}
+  .zone-message{font-size:.85rem;min-height:1.35rem;margin-top:.55rem;color:#bfdbfe}
+  .zone-message.error{color:#fda4af}
   .summary{
     display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));
     gap:.75rem;padding:0 2rem 1rem
@@ -216,6 +258,31 @@ _HTML = (
   <div class="log-list" id="log-list"></div>
 </div>
 
+<dialog class="zone-dialog" id="zone-editor" aria-labelledby="zone-heading">
+  <div class="zone-title">
+    <div><h2 id="zone-heading">Editar zonas de intrusão</h2><p id="zone-camera"></p></div>
+    <button class="zone-btn" id="zone-close" type="button">Fechar</button>
+  </div>
+  <div class="zone-toolbar">
+    <label for="zone-select">Polígono</label>
+    <select id="zone-select" disabled></select>
+    <div class="zone-legend"><span class="zone-n1">N1 · Atenção</span>
+      <span class="zone-n2">N2 · Perigo</span></div>
+  </div>
+  <div class="zone-photo" id="zone-photo" hidden>
+    <img id="zone-image" alt="Imagem da câmera para demarcar as zonas">
+    <svg id="zone-overlay" aria-hidden="true"></svg>
+  </div>
+  <p class="zone-help">Imagem congelada para edição. Clique para adicionar vértices, arraste
+    para ajustar ou redesenhe do zero. As alterações afetam os alertas assim que são salvas.</p>
+  <div class="zone-actions">
+    <button class="zone-btn" id="zone-undo" type="button" disabled>Remover último vértice</button>
+    <button class="zone-btn" id="zone-redraw" type="button" disabled>Redesenhar</button>
+    <button class="zone-btn zone-save" id="zone-save" type="button" disabled>Salvar zona</button>
+  </div>
+  <p class="zone-message" id="zone-message" role="status" aria-live="polite"></p>
+</dialog>
+
 <script>
 const MAX_LOG = 200;
 const CONTROL_TOKEN = '__CONTROL_TOKEN__';
@@ -231,6 +298,7 @@ let modelAvailable = true;
 let operationActive = null;
 let operationToggleable = false;
 let opBusy = false;
+let zoneEditorAvailable = false;
 let acknowledgedCritical = false;
 let acknowledgedAttention = false;
 let displayedBannerKind = null;
@@ -254,6 +322,8 @@ function markAllCamerasDisconnected() {
     card.classList.remove('healthy', 'alarm', 'attention');
     card.classList.add('offline');
     const pill = card.querySelector('.cam-pill');
+    const edit = card.querySelector('.zone-btn');
+    if (edit) edit.disabled = true;
     const status = card.querySelector('.cam-status');
     const overlay = card.querySelector('.cam-overlay');
     if (pill) {
@@ -574,7 +644,16 @@ function updateCamera(camId, {online, has_frame}) {
     title.textContent = camId;
     const pill = document.createElement('span');
     pill.className = 'cam-pill';
-    header.append(title, pill);
+    const tools = document.createElement('div');
+    tools.className = 'cam-tools';
+    const edit = document.createElement('button');
+    edit.className = 'zone-btn';
+    edit.type = 'button';
+    edit.textContent = 'Editar zonas';
+    edit.setAttribute('aria-label', 'Editar zonas: ' + camId);
+    edit.addEventListener('click', () => openZoneEditor(camId));
+    tools.append(pill, edit);
+    header.append(title, tools);
 
     const view = document.createElement('div');
     view.className = 'cam-view';
@@ -592,6 +671,9 @@ function updateCamera(camId, {online, has_frame}) {
   const view = card.querySelector('.cam-view');
   const overlay = card.querySelector('.cam-overlay');
   const pill = card.querySelector('.cam-pill');
+  const edit = card.querySelector('.zone-btn');
+  edit.hidden = !zoneEditorAvailable;
+  edit.disabled = !online || !has_frame;
   const status = card.querySelector('.cam-status');
   const wasOffline = card.classList.contains('offline');
   cameraOnline.set(camId, Boolean(online));
@@ -653,6 +735,195 @@ function updateCamera(camId, {online, has_frame}) {
   }
   renderAlerts();
 }
+
+const zoneDialog = document.getElementById('zone-editor');
+const zoneSelect = document.getElementById('zone-select');
+const zonePhoto = document.getElementById('zone-photo');
+const zoneImage = document.getElementById('zone-image');
+const zoneOverlay = document.getElementById('zone-overlay');
+const zoneUndo = document.getElementById('zone-undo');
+const zoneRedraw = document.getElementById('zone-redraw');
+const zoneSave = document.getElementById('zone-save');
+const zoneClose = document.getElementById('zone-close');
+const zoneMessage = document.getElementById('zone-message');
+const maxZonePoints = __MAX_ZONE_POINTS__;
+let zoneSession = null;
+
+function showZoneMessage(text, error = false) {
+  zoneMessage.textContent = text;
+  zoneMessage.classList.toggle('error', error);
+}
+
+function renderZoneEditor() {
+  const {zones, selected, points, ready, saving, dirty} = zoneSession;
+  zoneOverlay.replaceChildren();
+  zoneSelect.disabled = !ready || saving;
+  zoneUndo.disabled = !ready || saving || !points.length;
+  zoneRedraw.disabled = zoneUndo.disabled;
+  zoneSave.disabled = !ready || saving || !dirty || points.length < 3;
+  zoneClose.disabled = saving;
+  if (!ready) return;
+
+  const width = zoneImage.naturalWidth;
+  const height = zoneImage.naturalHeight;
+  zoneOverlay.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  function shape(name, attributes) {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    zoneOverlay.append(element);
+    return element;
+  }
+  function draw(zone, vertices, editing) {
+    if (!vertices.length) return;
+    const color = zone.level === 'attention' ? '#fbbf24' : '#fb7185';
+    shape(vertices.length >= 3 ? 'polygon' : 'polyline', {
+      points: vertices.map(p => (p.x * width) + ',' + (p.y * height)).join(' '),
+      stroke: color, fill: vertices.length >= 3 ? color + '35' : 'none',
+      'stroke-width': editing ? 3 : 2, 'vector-effect': 'non-scaling-stroke',
+      opacity: editing ? 1 : .7, 'pointer-events': 'none',
+    });
+    if (editing) vertices.forEach((p, index) => {
+      shape('circle', {
+        cx: p.x * width, cy: p.y * height, r: Math.max(width, height) * .008,
+        fill: color, stroke: '#0f172a', 'stroke-width': 2,
+        'vector-effect': 'non-scaling-stroke', 'data-vertex': index,
+      });
+    });
+  }
+  zones.forEach((z, i) => { if (i !== selected) draw(z, z.points, false); });
+  draw(zones[selected], points, true);
+}
+
+async function openZoneEditor(cameraId) {
+  const id = encodeURIComponent(cameraId);
+  const session = {
+    id, zones: [], selected: 0, points: [], ready: false, saving: false, dirty: false,
+  };
+  zoneSession = session;
+  zonePhoto.hidden = true;
+  zoneSelect.replaceChildren();
+  document.getElementById('zone-camera').textContent = 'Câmera: ' + cameraId;
+  showZoneMessage('Carregando imagem e polígonos…');
+  renderZoneEditor();
+  zoneDialog.showModal();
+  try {
+    zoneImage.src = '/api/zone-frame/' + id + '?t=' + Date.now();
+    const [response] = await Promise.all([
+      fetch('/api/zones/' + id, {cache: 'no-store'}),
+      zoneImage.decode(),
+    ]);
+    if (!response.ok) throw new Error();
+    const zones = await response.json();
+    if (zoneSession !== session) return;
+    session.zones = zones.sort((a, b) => a.level.localeCompare(b.level));
+    session.zones.forEach((z, i) => {
+      const option = document.createElement('option');
+      option.value = i;
+      const level = z.level === 'attention' ? 'N1' : 'N2';
+      option.textContent = z.label.startsWith(level) ? z.label : level + ' · ' + z.label;
+      zoneSelect.add(option);
+    });
+    session.points = session.zones[0].points.slice();
+    session.ready = true;
+    zonePhoto.hidden = false;
+    showZoneMessage('');
+    renderZoneEditor();
+  } catch {
+    if (zoneSession === session) {
+      showZoneMessage('Não foi possível carregar a câmera. Tente abrir novamente.', true);
+    }
+  }
+}
+
+function discardZoneChanges() {
+  return !zoneSession.dirty || window.confirm('Descartar as alterações não salvas nesta zona?');
+}
+
+function closeZoneEditor() {
+  if (!zoneSession || zoneSession.saving || !discardZoneChanges()) return;
+  zoneDialog.close();
+  zoneSession = null;
+}
+
+function setZonePoints(points) {
+  zoneSession.points = points;
+  zoneSession.dirty = true;
+  showZoneMessage(points.length + ' vértice(s) · alterações não salvas');
+  renderZoneEditor();
+}
+
+function zonePointerPoint(event) {
+  const rect = zoneOverlay.getBoundingClientRect();
+  const normalized = (pos, start, size) => Math.max(0, Math.min(1, (pos - start) / size));
+  return {
+    x: normalized(event.clientX, rect.left, rect.width),
+    y: normalized(event.clientY, rect.top, rect.height),
+  };
+}
+
+zoneSelect.addEventListener('change', () => {
+  if (!discardZoneChanges()) {
+    zoneSelect.value = zoneSession.selected;
+    return;
+  }
+  zoneSession.selected = Number(zoneSelect.value);
+  zoneSession.points = zoneSession.zones[zoneSession.selected].points.slice();
+  zoneSession.dirty = false;
+  showZoneMessage('');
+  renderZoneEditor();
+});
+zoneOverlay.addEventListener('pointerdown', (event) => {
+  if (!zoneSession.ready || zoneSession.saving || !event.isPrimary || event.button !== 0) return;
+  const vertex = event.target.getAttribute('data-vertex');
+  if (vertex !== null) {
+    zoneSession.drag = Number(vertex);
+    zoneOverlay.setPointerCapture(event.pointerId);
+  } else if (zoneSession.points.length < maxZonePoints) {
+    setZonePoints([...zoneSession.points, zonePointerPoint(event)]);
+  } else {
+    showZoneMessage('Limite de ' + maxZonePoints + ' vértices por polígono.', true);
+  }
+});
+zoneOverlay.addEventListener('pointermove', (event) => {
+  if (!zoneSession || zoneSession.drag === undefined || !event.isPrimary) return;
+  const points = zoneSession.points.slice();
+  points[zoneSession.drag] = zonePointerPoint(event);
+  setZonePoints(points);
+});
+zoneOverlay.addEventListener('lostpointercapture', () => {
+  if (zoneSession) delete zoneSession.drag;
+});
+zoneUndo.addEventListener('click', () => setZonePoints(zoneSession.points.slice(0, -1)));
+zoneRedraw.addEventListener('click', () => setZonePoints([]));
+zoneClose.addEventListener('click', closeZoneEditor);
+zoneDialog.addEventListener('cancel', (event) => { event.preventDefault(); closeZoneEditor(); });
+zoneSave.addEventListener('click', async () => {
+  const session = zoneSession;
+  const zone = session.zones[session.selected];
+  session.saving = true;
+  showZoneMessage('Salvando zona…');
+  renderZoneEditor();
+  try {
+    const response = await fetch('/api/zones/' + session.id, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': CONTROL_TOKEN},
+      body: JSON.stringify({zone_id: zone.zone_id, points: session.points}),
+    });
+    if (!response.ok) {
+      const message = response.status === 400 ? await response.text() : 'Não foi possível salvar.';
+      showZoneMessage(message, true);
+      return;
+    }
+    session.zones[session.selected] = await response.json();
+    session.dirty = false;
+    showZoneMessage('Zona salva e aplicada a esta câmera.');
+  } catch {
+    showZoneMessage('Não foi possível salvar a zona. Verifique a conexão e tente novamente.', true);
+  } finally {
+    session.saving = false;
+    renderZoneEditor();
+  }
+});
 
 function textSpan(className, text) {
   const span = document.createElement('span');
@@ -725,6 +996,7 @@ function updateStats() {
     }
     document.getElementById('status').textContent =
       'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
+    zoneEditorAvailable = d.zone_editor === true;
     if (!sseWasDisconnected) {
       d.cameras.forEach(id => updateCamera(id, d.camera_status[id]));
       document.getElementById('s-cameras').textContent = d.cameras_online;
@@ -765,7 +1037,7 @@ setInterval(updateStats, 5000);
 updateStats();
 </script>
 </body>
-</html>"""
+</html>""".replace("__MAX_ZONE_POINTS__", str(MAX_ZONE_POINTS))
 )
 
 
@@ -916,6 +1188,9 @@ sse_broker = SSEBroker()
 
 MAX_PAGE_SIZE = 500
 MAX_POST_BODY = 256
+MAX_ZONE_POST_BODY = 8192
+_ZONE_PATH = "/api/zones/"
+_ZONE_FRAME_PATH = "/api/zone-frame/"
 MAX_SSE_CLIENTS = 32
 REQUEST_TIMEOUT_S = 5.0
 _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1"})
@@ -933,6 +1208,8 @@ class _Handler(BaseHTTPRequestHandler):
     set_operation_active: Callable[[bool], bool] | None = None
     get_active_alerts: Callable[[], list[dict[str, object]]] | None = None
     get_model_available: Callable[[], bool] | None = None
+    zone_editor: ZoneEditor | None = None
+    zone_frame: Callable[[str], bytes | None] | None = None
     started_at: float = 0.0
     sse_stop: threading.Event | None = None
     mutations_closed: threading.Event | None = None
@@ -974,6 +1251,8 @@ class _Handler(BaseHTTPRequestHandler):
                     data["active_alerts"] = list(self.get_active_alerts())
                 if self.get_model_available is not None:
                     data["model_available"] = bool(self.get_model_available())
+                if self.zone_editor is not None:
+                    data["zone_editor"] = True
                 if self.started_at > 0:
                     data["uptime_s"] = max(0.0, time.monotonic() - self.started_at)
                 self._send_json(data)
@@ -994,6 +1273,22 @@ class _Handler(BaseHTTPRequestHandler):
                 csv_data = self.store.export_csv(kind=params.get("kind"))
                 self._send(200, csv_data.encode(), "text/csv; charset=utf-8",
                            headers={"Content-Disposition": "attachment; filename=events.csv"})
+            elif path.startswith(_ZONE_PATH):
+                camera_id = urllib.parse.unquote(path[len(_ZONE_PATH):])
+                if self.zone_editor is None or not self.zone_editor.has_camera(camera_id):
+                    self._send(404, b"Not found", "text/plain")
+                else:
+                    self._send_json(self.zone_editor.get(camera_id))
+            elif path.startswith(_ZONE_FRAME_PATH):
+                camera_id = urllib.parse.unquote(path[len(_ZONE_FRAME_PATH):])
+                jpeg = None
+                if (self.zone_editor is not None and self.zone_editor.has_camera(camera_id)
+                        and self.zone_frame is not None):
+                    jpeg = self.zone_frame(camera_id)
+                if jpeg is None:
+                    self._send(404, b"Not found", "text/plain")
+                else:
+                    self._send(200, jpeg, "image/jpeg", headers={"Cache-Control": "no-store"})
             elif path.startswith("/snapshots/"):
                 fname = urllib.parse.unquote(path[len("/snapshots/"):])
                 self._serve_snapshot(fname)
@@ -1015,6 +1310,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        zone_update = path.startswith(_ZONE_PATH)
         try:
             if (self.sse_stop is not None and self.sse_stop.is_set()) or (
                 self.mutations_closed is not None and self.mutations_closed.is_set()
@@ -1024,38 +1320,48 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._host_allowed():
                 self._send(403, b"Forbidden host", "text/plain")
                 return
-            if path != "/api/operation":
+            if path != "/api/operation" and not zone_update:
                 self._send(404, b"Not found", "text/plain")
                 return
             if not self._same_origin_post():
                 self._send(403, b"Forbidden origin", "text/plain")
                 return
-            if self.set_operation_active is None:
+            if zone_update:
+                camera_id = urllib.parse.unquote(path[len(_ZONE_PATH):])
+                if self.zone_editor is None or not self.zone_editor.has_camera(camera_id):
+                    self._send(404, b"Not found", "text/plain")
+                    return
+            elif self.set_operation_active is None:
                 self._send(409, b"Operation control unavailable", "text/plain")
                 return
-            payload = self._read_json_body()
-            if not isinstance(payload, dict) or not isinstance(payload.get("active"), bool):
+            payload = self._read_json_body(MAX_ZONE_POST_BODY if zone_update else MAX_POST_BODY)
+            if not isinstance(payload, dict) or (
+                not zone_update and not isinstance(payload.get("active"), bool)
+            ):
                 self._send(400, b"Invalid payload", "text/plain")
                 return
-            if self.mutations_lock is not None:
-                with self.mutations_lock:
-                    if (self.sse_stop is not None and self.sse_stop.is_set()) or (
-                        self.mutations_closed is not None and self.mutations_closed.is_set()
-                    ):
-                        self._send(503, b"Server shutting down", "text/plain")
+            with self.mutations_lock if self.mutations_lock is not None else nullcontext():
+                if (self.sse_stop is not None and self.sse_stop.is_set()) or (
+                    self.mutations_closed is not None and self.mutations_closed.is_set()
+                ):
+                    self._send(503, b"Server shutting down", "text/plain")
+                    return
+                if zone_update:
+                    assert self.zone_editor is not None
+                    try:
+                        result = self.zone_editor.save(camera_id, payload)
+                    except ValueError as exc:
+                        self._send(400, str(exc).encode(), "text/plain; charset=utf-8")
                         return
+                else:
+                    assert self.set_operation_active is not None
                     try:
                         active = bool(self.set_operation_active(payload["active"]))
+                        result = {"operation_active": active}
                     except RuntimeError:
                         self._send(503, b"Server shutting down", "text/plain")
                         return
-            else:
-                try:
-                    active = bool(self.set_operation_active(payload["active"]))
-                except RuntimeError:
-                    self._send(503, b"Server shutting down", "text/plain")
-                    return
-            self._send_json({"operation_active": active})
+            self._send_json(result)
         except TimeoutError:
             with suppress(Exception):
                 self._send(408, b"Request timeout", "text/plain")
@@ -1097,7 +1403,7 @@ class _Handler(BaseHTTPRequestHandler):
         token = (self.headers.get("X-Dashboard-Token") or "").strip()
         return bool(self.control_token) and secrets.compare_digest(token, self.control_token)
 
-    def _read_json_body(self) -> object | None:
+    def _read_json_body(self, max_length: int) -> object | None:
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
             return None
@@ -1105,7 +1411,7 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(raw_len)
         except ValueError:
             return None
-        if length <= 0 or length > MAX_POST_BODY:
+        if length <= 0 or length > max_length:
             return None
         raw = self.rfile.read(length)
         try:
@@ -1318,6 +1624,8 @@ class DashboardServer:
         set_operation_active: Callable[[bool], bool] | None = None,
         get_active_alerts: Callable[[], list[dict[str, object]]] | None = None,
         get_model_available: Callable[[], bool] | None = None,
+        zone_editor: ZoneEditor | None = None,
+        zone_frame: Callable[[str], bytes | None] | None = None,
     ) -> None:
         self._store = store
         self._cfg = cfg
@@ -1329,6 +1637,8 @@ class DashboardServer:
         self._set_operation_active = set_operation_active
         self._get_active_alerts = get_active_alerts
         self._get_model_available = get_model_available
+        self._zone_editor = zone_editor
+        self._zone_frame = zone_frame
         self._control_token = secrets.token_urlsafe(24)
         self._sse_stop = threading.Event()
         self._mutations_closed = threading.Event()
@@ -1356,6 +1666,7 @@ class DashboardServer:
         set_op = self._set_operation_active
         get_alerts = self._get_active_alerts
         get_model = self._get_model_available
+        get_zone_frame = self._zone_frame
         started_ts = time.monotonic()
         self._sse_stop = threading.Event()
         self._mutations_closed = threading.Event()
@@ -1376,6 +1687,8 @@ class DashboardServer:
             set_operation_active = None if set_op is None else staticmethod(set_op)
             get_active_alerts = None if get_alerts is None else staticmethod(get_alerts)
             get_model_available = None if get_model is None else staticmethod(get_model)
+            zone_editor = self._zone_editor
+            zone_frame = None if get_zone_frame is None else staticmethod(get_zone_frame)
             started_at = started_ts
             sse_stop = stop_event
             mutations_closed = mutations_closed_event

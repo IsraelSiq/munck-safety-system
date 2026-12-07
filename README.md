@@ -98,6 +98,19 @@ O QA ensaiou esse perfil em Chromium, conferindo o loop dos quatro vídeos,
 o histórico com evidências JPG e a pausa e retomada da operação. A aprovação
 cobre a apresentação nominal com vídeos sintéticos, não os outros perfis.
 
+### Editar zonas N1/N2 no dashboard
+
+No cartão da câmera, escolha **Editar zonas** e selecione o polígono N1 (atenção)
+ou N2 (perigo). Use a imagem congelada para arrastar os vértices existentes ou
+clique em **Redesenhar** e marque os vértices em ordem. **Salvar zona** aplica o
+novo contorno aos próximos frames, sem reiniciar o app. Salve cada polígono
+separadamente.
+
+As alterações ficam na pasta de evidências, separadas por perfil e por câmera.
+Use o mesmo `--config` e a mesma pasta de evidências para reutilizá-las após
+reiniciar. Uma pasta nova começa com os polígonos originais do perfil, sem
+alterar o JSON da instalação nem a calibração das outras câmeras.
+
 ### 3. Câmera real com dois níveis (1 câmera)
 
 ```bash

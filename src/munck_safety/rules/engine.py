@@ -82,6 +82,27 @@ class RulesEngine:
         with self._lock:
             return self._operation_active
 
+    def zones_for_camera(self, camera_id: str) -> list[Zone]:
+        with self._lock:
+            return [zone for zone in self._zones if zone.camera_id == camera_id]
+
+    def replace_zone(self, cfg: ZoneConfig) -> None:
+        zone, = self._build_zones([cfg])
+        polygon = Polygon(zone.points)
+        with self._lock:
+            for index, previous in enumerate(self._zones):
+                if previous.zone_id == zone.zone_id:
+                    if previous.camera_id != zone.camera_id or previous.level != zone.level:
+                        raise ValueError("Não é possível mudar a câmera ou o nível da zona.")
+                    self._zones[index] = zone
+                    break
+            else:
+                self._zones.append(zone)
+            self._polygons[zone.zone_id] = polygon
+            for state in self._states.setdefault(zone.zone_id, {}).values():
+                state.confirm_count = 0
+                state.outside_count = 0
+
     def active_alerts(self) -> list[dict[str, object]]:
         """Retorna snapshot dos alertas N1/N2 ativos no momento."""
         with self._lock:

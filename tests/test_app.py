@@ -99,6 +99,8 @@ def test_main_wires_evidence_dir_to_components(
         set_operation_active=None,
         get_active_alerts=None,
         get_model_available=None,
+        zone_editor=None,
+        zone_frame=None,
     ) -> Mock:
         assert list(camera_healths) == [camera.camera_id for camera in poc_config.cameras]
         assert health_cfg is poc_config.health
@@ -106,6 +108,8 @@ def test_main_wires_evidence_dir_to_components(
         assert set_operation_active is None
         assert callable(get_active_alerts)
         assert callable(get_model_available)
+        assert zone_editor.has_camera(poc_config.cameras[0].camera_id)
+        assert callable(zone_frame)
         observed["dashboard_artifacts"] = artifacts_dir
         return dashboard
 
@@ -689,6 +693,7 @@ def test_slow_multicamera_round_robin_does_not_emit_false_camera_offline(
 ) -> None:
     """Câmeras que acabaram de concluir um frame no ciclo não devem emitir CAMERA_OFFLINE."""
     cfg = poc_config
+    cfg.zones = []
     cfg.cameras = [
         CameraConfig(camera_id=f"cam_{i}", source=f"cam_{i}.mp4") for i in range(4)
     ]

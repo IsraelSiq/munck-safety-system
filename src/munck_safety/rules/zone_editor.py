@@ -1,0 +1,137 @@
+"""Polígonos calibrados no dashboard, separados do perfil de instalação."""
+from __future__ import annotations
+
+import json
+import os
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
+
+from shapely.geometry import Polygon
+
+from munck_safety.config import Config, ZoneConfig, ZonePoint
+from munck_safety.rules.engine import RulesEngine
+
+MAX_ZONE_POINTS = 64
+_LEVEL_LABELS = {"attention": "N1 — Atenção", "critical": "N2 — Perigo"}
+
+
+class ZoneEditor:
+    def __init__(self, cfg: Config, profile: Path, directory: Path, engine: RulesEngine) -> None:
+        profile_id = sha256(os.fsencode(profile.resolve())).hexdigest()
+        self._path = directory / f"zone-overrides-{profile_id}.json"
+        self._engine = engine
+        self._lock = Lock()
+        self._cameras: dict[str, dict[str, ZoneConfig]] = {
+            cam.camera_id: {} for cam in cfg.cameras
+        }
+        zone_ids = {zone.zone_id for zone in cfg.zones}
+        for zone in cfg.zones:
+            self._cameras[zone.camera_id][zone.zone_id] = zone
+        for camera_id, zones in self._cameras.items():
+            levels = {zone.level for zone in zones.values()}
+            for level, label in _LEVEL_LABELS.items():
+                if level in levels:
+                    continue
+                zone_id = f"{camera_id}_{level}"
+                while zone_id in zone_ids:
+                    zone_id += "_"
+                zone_ids.add(zone_id)
+                zones[zone_id] = ZoneConfig.model_construct(
+                    zone_id=zone_id, camera_id=camera_id, label=label, level=level, points=[]
+                )
+        self._overrides = self._load()
+        for zones in self._overrides.values():
+            for zone in zones.values():
+                engine.replace_zone(zone)
+
+    def has_camera(self, camera_id: str) -> bool:
+        return camera_id in self._cameras
+
+    def get(self, camera_id: str) -> list[dict]:
+        with self._lock:
+            return [
+                self._overrides.get(camera_id, {}).get(zone_id, zone).model_dump()
+                for zone_id, zone in self._cameras[camera_id].items()
+            ]
+
+    def save(self, camera_id: str, payload: object) -> dict:
+        zones = self._cameras[camera_id]
+        if not isinstance(payload, dict) or payload.keys() != {"zone_id", "points"}:
+            raise ValueError("Informe a zona e os vértices.")
+        zone_id = payload["zone_id"]
+        if not isinstance(zone_id, str) or zone_id not in zones:
+            raise ValueError("Zona inválida para esta câmera.")
+        edited = self._with_points(zones[zone_id], payload["points"])
+        with self._lock:
+            previous = self._overrides.get(camera_id, {})
+            if edited != previous.get(zone_id, zones[zone_id]):
+                updated = {**self._overrides, camera_id: {**previous, zone_id: edited}}
+                self._write(updated)
+                self._engine.replace_zone(edited)
+                self._overrides = updated
+        return edited.model_dump()
+
+    def _load(self) -> dict[str, dict[str, ZoneConfig]]:
+        try:
+            if self._path.is_symlink():
+                raise ValueError("arquivo de calibração é um link")
+            if not self._path.exists():
+                return {}
+            if not self._path.is_file():
+                raise ValueError("caminho da calibração não é um arquivo")
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not all(
+                self.has_camera(camera_id) and isinstance(zones, dict)
+                for camera_id, zones in data.items()
+            ):
+                raise ValueError("calibração inválida")
+            return {
+                camera_id: {
+                    zone_id: self._with_points(self._cameras[camera_id][zone_id], points)
+                    for zone_id, points in zones.items()
+                }
+                for camera_id, zones in data.items()
+            }
+        except (OSError, ValueError, KeyError) as exc:
+            raise RuntimeError(f"Não foi possível carregar {self._path.name}: {exc}") from exc
+
+    def _write(self, overrides: dict[str, dict[str, ZoneConfig]]) -> None:
+        data = {
+            camera_id: {
+                zone_id: [point.model_dump() for point in zone.points]
+                for zone_id, zone in zones.items()
+            }
+            for camera_id, zones in overrides.items()
+        }
+        temp_path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self._path.parent, delete=False
+            ) as tmp:
+                temp_path = Path(tmp.name)
+                json.dump(data, tmp, allow_nan=False)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            temp_path.replace(self._path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _with_points(zone: ZoneConfig, data: object) -> ZoneConfig:
+        if not isinstance(data, list) or not 3 <= len(data) <= MAX_ZONE_POINTS:
+            raise ValueError(f"Use de 3 a {MAX_ZONE_POINTS} vértices.")
+        points = []
+        for point in data:
+            if not isinstance(point, dict) or point.keys() != {"x", "y"}:
+                raise ValueError("Cada vértice precisa de x e y.")
+            x, y = point["x"], point["y"]
+            if not all(type(v) in (int, float) and 0 <= v <= 1 for v in (x, y)):
+                raise ValueError("As coordenadas devem estar entre 0 e 1.")
+            points.append((x, y))
+        polygon = Polygon(points)
+        if len(set(points)) != len(points) or not polygon.is_valid or polygon.area == 0:
+            raise ValueError("Desenhe um polígono sem vértices repetidos ou cruzamentos.")
+        return zone.model_copy(update={"points": [ZonePoint(x=x, y=y) for x, y in points]})

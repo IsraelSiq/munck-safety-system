@@ -25,9 +25,18 @@ from munck_safety.config import CameraConfig, Config
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.detector import PersonDetector
 from munck_safety.logging_cfg import configure_logging, get_logger
-from munck_safety.models import BGRFrame, CameraHealth, Detection, EventKind, SafetyEvent, Severity
+from munck_safety.models import (
+    BGRFrame,
+    CameraHealth,
+    Detection,
+    EventKind,
+    SafetyEvent,
+    Severity,
+    Zone,
+)
 from munck_safety.ppe import PPEDetector, PPEMonitor
 from munck_safety.rules import RulesEngine
+from munck_safety.rules.zone_editor import ZoneEditor
 from munck_safety.utils import HealthMonitor
 
 log = get_logger(__name__)
@@ -136,6 +145,20 @@ def main(argv=None) -> int:
 
     captures: list[CameraCapture] = []
     try:
+        zone_editor = ZoneEditor(cfg, Path(args.config), artifacts, engine)
+        zone_frames: dict[str, BGRFrame] = {}
+        zone_frames_lock = Lock()
+
+        def _get_zone_frame(camera_id: str) -> bytes | None:
+            import cv2
+
+            with zone_frames_lock:
+                image = zone_frames.get(camera_id)
+            if image is None:
+                return None
+            ok, jpeg = cv2.imencode(".jpg", image)
+            return jpeg.tobytes() if ok else None
+
         health_monitor = HealthMonitor(
             cfg.health, cfg.alarm, on_event=_alarm_handle_with_sse,
             started_at=time.monotonic(),
@@ -157,6 +180,8 @@ def main(argv=None) -> int:
                 ),
                 get_active_alerts=engine.active_alerts,
                 get_model_available=_get_model_available,
+                zone_editor=zone_editor,
+                zone_frame=_get_zone_frame,
             )
             dashboard.start()
 
@@ -260,9 +285,15 @@ def main(argv=None) -> int:
                     )
 
                 # --- Envia frame processado ao dashboard (MJPEG) ---
+                zones = (
+                    engine.zones_for_camera(frame.camera_id)
+                    if dashboard or args.show_preview else []
+                )
                 if dashboard:
+                    with zone_frames_lock:
+                        zone_frames[frame.camera_id] = frame.image
                     _push_frame_to_dashboard(
-                        dashboard, frame.image, frame.camera_id, detections, cfg
+                        dashboard, frame.image, frame.camera_id, detections, zones
                     )
 
                 # Atualiza o relógio da captura após a inferência e publicação do frame,
@@ -285,7 +316,7 @@ def main(argv=None) -> int:
 
                 # --- Preview ---
                 if args.show_preview:
-                    _render_preview(frame, detections, cfg)
+                    _render_preview(frame, detections, zones)
 
             # Câmeras que acabaram de concluir um frame neste ciclo não devem sofrer
             # timeout por terem aguardado a inferência sequencial das demais câmeras.
@@ -355,7 +386,7 @@ def _push_frame_to_dashboard(
     image: BGRFrame,
     camera_id: str,
     detections: list[Detection],
-    cfg: Config,
+    zones: list[Zone],
 ) -> None:
     """Codifica frame com anotações como JPEG e envia ao dashboard para MJPEG."""
     try:
@@ -371,10 +402,8 @@ def _push_frame_to_dashboard(
             cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
             cv2.putText(img, f"#{det.track_id}", (x1, y1 - 6),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-        for z in cfg.zones:
-            if z.camera_id != camera_id:
-                continue
-            pts = np.array([(int(p.x * w), int(p.y * h)) for p in z.points], np.int32)
+        for z in zones:
+            pts = np.array([(int(x * w), int(y * h)) for x, y in z.points], np.int32)
             cv2.polylines(img, [pts], True, (0, 120, 255), 2)
         ret, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ret:
@@ -383,7 +412,7 @@ def _push_frame_to_dashboard(
         pass
 
 
-def _render_preview(frame: Frame, detections: list[Detection], cfg: Config) -> None:
+def _render_preview(frame: Frame, detections: list[Detection], zones: list[Zone]) -> None:
     try:
         import cv2  # type: ignore[import-untyped]
         import numpy as np
@@ -406,13 +435,11 @@ def _render_preview(frame: Frame, detections: list[Detection], cfg: Config) -> N
             cv2.circle(img, (int(det.bbox.foot_x * w), int(det.bbox.foot_y * h)),
                        5, (0, 0, 255), -1)
 
-        for z in cfg.zones:
-            if z.camera_id != frame.camera_id:
-                continue
-            pts = np.array([(int(p.x * w), int(p.y * h)) for p in z.points], np.int32)
+        for z in zones:
+            pts = np.array([(int(x * w), int(y * h)) for x, y in z.points], np.int32)
             cv2.polylines(img, [pts], True, (255, 0, 0), 2)
-            cx = int(sum(p.x for p in z.points) / len(z.points) * w)
-            cy = int(sum(p.y for p in z.points) / len(z.points) * h)
+            cx = int(sum(x for x, _ in z.points) / len(z.points) * w)
+            cy = int(sum(y for _, y in z.points) / len(z.points) * h)
             cv2.putText(img, z.label, (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
 
         cv2.imshow(f"Munck Safety — {frame.camera_id}", img)

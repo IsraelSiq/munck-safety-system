@@ -1,0 +1,180 @@
+"""Calibração por câmera, da API do dashboard ao motor de regras."""
+from __future__ import annotations
+
+import http.client
+import json
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from munck_safety.config import Config
+from munck_safety.dashboard import DashboardServer, EventStore
+from munck_safety.models import EventKind
+from munck_safety.rules import RulesEngine
+from munck_safety.rules.zone_editor import MAX_ZONE_POINTS, ZoneEditor
+from tests.conftest import make_detection
+
+PROFILE = Path(__file__).resolve().parents[1] / "config" / "blender_4cameras.json"
+CAM = "cam_frente_esq"
+OTHER_CAM = "cam_frente_dir"
+ZONE = f"{CAM}_critica"
+SQUARE = [{"x": x, "y": y} for x, y in [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5), (0.1, 0.5)]]
+JPEG = b"camera JPEG"
+
+
+@contextmanager
+def _dashboard(tmp_path, cfg, editor):
+    store = EventStore(str(tmp_path / "events.db"), retention_days=7)
+    server = DashboardServer(
+        store, cfg.dashboard, str(tmp_path), zone_editor=editor,
+        zone_frame=lambda camera_id: JPEG if camera_id == CAM else None,
+    )
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
+        store.close()
+
+
+def _request(server, path, *, payload=None, headers=None):
+    host, port = server._server.server_address
+    conn = http.client.HTTPConnection(host, port, timeout=5)
+    try:
+        if payload is None:
+            conn.request("GET", path)
+        else:
+            req_headers = {
+                "Content-Type": "application/json",
+                "Sec-Fetch-Site": "same-origin",
+                "Origin": f"http://{host}:{port}",
+                "X-Dashboard-Token": server._control_token,
+                **(headers or {}),
+            }
+            conn.request("POST", path, json.dumps(payload), req_headers)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def demo(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    cfg.dashboard.port = 0
+    events = []
+    engine = RulesEngine(cfg.rules, cfg.zones, on_event=events.append, clock=lambda: 0.0)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
+    with _dashboard(tmp_path, cfg, editor) as server:
+        yield cfg, engine, events, server
+
+
+def test_save_applies_live_and_survives_restart_for_only_the_selected_camera(tmp_path, demo):
+    cfg, engine, events, server = demo
+    engine.operation_active = True
+    first = make_detection(CAM, foot_x=0.3, foot_y=0.3)
+    second = make_detection(OTHER_CAM, foot_x=0.3, foot_y=0.8)
+    original = cfg.model_dump()
+    path = f"/api/zones/{CAM}"
+    other_path = f"/api/zones/{OTHER_CAM}"
+
+    assert _request(server, f"/api/zone-frame/{CAM}") == (200, JPEG)
+    assert _request(server, f"/api/zone-frame/{OTHER_CAM}")[0] == 404
+    status, raw = _request(server, path)
+    assert status == 200
+    assert json.loads(raw) == [z for z in original["zones"] if z["camera_id"] == CAM]
+    _, other_before = _request(server, other_path)
+    assert not list(tmp_path.glob("zone-overrides-*.json"))
+
+    for _ in range(cfg.rules.confirmation_frames):
+        assert engine.process([first], CAM)[ZONE] == set()
+        engine.process([second], OTHER_CAM)
+    assert not any(e.camera_id == CAM for e in events)
+    other_alerts = [alert for alert in engine.active_alerts() if alert["camera_id"] == OTHER_CAM]
+    assert other_alerts
+
+    status, raw = _request(server, path, payload={"zone_id": ZONE, "points": SQUARE})
+    assert status == 200
+    assert json.loads(raw)["points"] == SQUARE
+    assert _request(server, other_path) == (200, other_before)
+    assert engine.active_alerts() == other_alerts
+    for _ in range(cfg.rules.confirmation_frames):
+        assert engine.process([first], CAM)[ZONE] == {first.track_id}
+    starts = [(e.camera_id, e.zone_id) for e in events if e.kind == EventKind.INTRUSION_START]
+    assert starts[-1] == (CAM, ZONE)
+    assert cfg.model_dump() == original
+
+    restarted = RulesEngine(cfg.rules, cfg.zones)
+    restored = ZoneEditor(cfg, PROFILE, tmp_path, restarted)
+    assert restored.get(CAM) == json.loads(_request(server, path)[1])
+    restarted.operation_active = True
+    assert restarted.process([first], CAM)[ZONE] == {first.track_id}
+    assert restarted.zones_for_camera(OTHER_CAM) == engine.zones_for_camera(OTHER_CAM)
+    another_profile = ZoneEditor(cfg, PROFILE.with_name("another.json"), tmp_path, restarted)
+    assert another_profile.get(CAM) == [z for z in original["zones"] if z["camera_id"] == CAM]
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "headers", "expected"),
+    [
+        (CAM, {"zone_id": ZONE, "points": SQUARE}, {"X-Dashboard-Token": ""}, 403),
+        (CAM, {"zone_id": ZONE, "points": SQUARE}, {"Origin": "http://example.com"}, 403),
+        (CAM, {"zone_id": ZONE, "points": SQUARE}, {"Sec-Fetch-Site": "cross-site"}, 403),
+        (CAM, {"zone_id": ZONE, "points": SQUARE}, {"Content-Type": "text/plain"}, 403),
+        ("%2E%2E%2Fcamera", {"zone_id": ZONE, "points": SQUARE}, {}, 404),
+        (OTHER_CAM, {"zone_id": ZONE, "points": SQUARE}, {}, 400),
+        (CAM, {"zone_id": ZONE, "points": SQUARE, "level": "attention"}, {}, 400),
+        (CAM, {"zone_id": ZONE, "points": SQUARE[:2]}, {}, 400),
+        (CAM, {"zone_id": ZONE, "points": SQUARE[0:1] * (MAX_ZONE_POINTS + 1)}, {}, 400),
+        (CAM, {"zone_id": ZONE, "points": [SQUARE[i] for i in (0, 2, 1, 3)]}, {}, 400),
+        (CAM, {"zone_id": ZONE, "points": SQUARE + SQUARE[:1]}, {}, 400),
+        *[
+            (CAM, {"zone_id": ZONE, "points": SQUARE[:3] + [{"x": value, "y": 0.5}]}, {}, 400)
+            for value in (True, "0.1", -0.1, 1.01, float("nan"), float("inf"))
+        ],
+    ],
+)
+def test_invalid_updates_do_not_change_rules_or_disk(
+    tmp_path, demo, path, payload, headers, expected
+):
+    _, engine, _, server = demo
+    before = engine.zones_for_camera(CAM)
+    assert _request(server, f"/api/zones/{path}", payload=payload, headers=headers)[0] == expected
+    assert engine.zones_for_camera(CAM) == before
+    assert not list(tmp_path.glob("zone-overrides-*.json"))
+
+
+def test_missing_level_can_be_drawn_without_changing_existing_zone(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    cfg.zones = [
+        zone for zone in cfg.zones if zone.camera_id != CAM or zone.level != "attention"
+    ]
+    engine = RulesEngine(cfg.rules, cfg.zones)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, engine)
+    n1, = [zone for zone in editor.get(CAM) if zone["level"] == "attention"]
+    assert n1["points"] == []
+    assert len(engine.zones_for_camera(CAM)) == 1
+    editor.save(CAM, {"zone_id": n1["zone_id"], "points": SQUARE})
+    engine.operation_active = True
+    person = make_detection(CAM, foot_x=0.3, foot_y=0.3)
+    assert engine.process([person], CAM) == {ZONE: set(), n1["zone_id"]: {person.track_id}}
+
+
+def test_failed_replace_keeps_previous_calibration(tmp_path, demo, monkeypatch):
+    _, engine, _, server = demo
+    path = f"/api/zones/{CAM}"
+    assert _request(server, path, payload={"zone_id": ZONE, "points": SQUARE})[0] == 200
+    file, = tmp_path.glob("zone-overrides-*.json")
+    before = file.read_bytes()
+    zones_before = engine.zones_for_camera(CAM)
+    files_before = set(tmp_path.iterdir())
+
+    def fail_replace(*args):
+        raise OSError("falha de gravação simulada")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    assert _request(server, path, payload={"zone_id": ZONE, "points": SQUARE[1:]})[0] == 500
+    assert file.read_bytes() == before
+    assert engine.zones_for_camera(CAM) == zones_before
+    assert set(tmp_path.iterdir()) == files_before
