@@ -180,6 +180,43 @@ def test_changed_source_discards_only_that_cameras_overrides(tmp_path):
     assert restarted.zones_for_camera(OTHER_CAM) == engine.zones_for_camera(OTHER_CAM)
 
 
+def test_saving_another_camera_preserves_an_inactive_sources_record(tmp_path):
+    cfg = Config.from_file(PROFILE)
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    editor.save(CAM, {"zone_id": ZONE, "points": SQUARE})
+    file, = tmp_path.glob("zone-overrides-*.json")
+    original_record = json.loads(file.read_bytes())[CAM]
+    original_source = cfg.cameras[0].source
+
+    cfg.cameras[0].source = "outro-video.mp4"
+    reloaded = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    assert reloaded.get(CAM) != editor.get(CAM)
+    reloaded.save(OTHER_CAM, {"zone_id": f"{OTHER_CAM}_critica", "points": SQUARE})
+    assert json.loads(file.read_bytes())[CAM] == original_record
+
+    cfg.cameras[0].source = original_source
+    restored = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    assert restored.get(CAM) == editor.get(CAM)
+    assert restored.get(OTHER_CAM) == reloaded.get(OTHER_CAM)
+
+
+def test_relative_absolute_and_symlinked_video_paths_share_calibration(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    video = tmp_path / "video.mp4"
+    video.touch()
+    alias = tmp_path / "alias.mp4"
+    alias.symlink_to(video)
+    cfg = Config.from_file(PROFILE)
+    cfg.cameras[0].source = "video.mp4"
+    editor = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+    editor.save(CAM, {"zone_id": ZONE, "points": SQUARE})
+
+    for source in (str(video), str(alias)):
+        cfg.cameras[0].source = source
+        reloaded = ZoneEditor(cfg, PROFILE, tmp_path, RulesEngine(cfg.rules, cfg.zones))
+        assert reloaded.get(CAM) == editor.get(CAM)
+
+
 def test_missing_zone_in_profile_is_skipped_with_warning(tmp_path):
     cfg = Config.from_file(PROFILE)
     engine = RulesEngine(cfg.rules, cfg.zones)

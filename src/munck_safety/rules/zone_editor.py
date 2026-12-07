@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -18,6 +19,16 @@ log = get_logger(__name__)
 
 MAX_ZONE_POINTS = 64
 _LEVEL_LABELS = {"attention": "N1 — Atenção", "critical": "N2 — Perigo"}
+_URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
+
+
+def _source_fingerprint(source: str) -> str:
+    try:
+        int(source)
+    except ValueError:
+        if not _URL_SCHEME.match(source):
+            source = str(Path(source).resolve())
+    return sha256(os.fsencode(source)).hexdigest()
 
 
 class ZoneEditor:
@@ -29,9 +40,7 @@ class ZoneEditor:
         self._cameras: dict[str, dict[str, ZoneConfig]] = {
             cam.camera_id: {} for cam in cfg.cameras
         }
-        self._sources = {
-            cam.camera_id: sha256(cam.source.encode("utf-8")).hexdigest() for cam in cfg.cameras
-        }
+        self._sources = {cam.camera_id: _source_fingerprint(cam.source) for cam in cfg.cameras}
         zone_ids = {zone.zone_id for zone in cfg.zones}
         for zone in cfg.zones:
             self._cameras[zone.camera_id][zone.zone_id] = zone
@@ -47,7 +56,7 @@ class ZoneEditor:
                 zones[zone_id] = ZoneConfig.model_construct(
                     zone_id=zone_id, camera_id=camera_id, label=label, level=level, points=[]
                 )
-        self._overrides = self._load()
+        self._records, self._overrides = self._load()
         for zones in self._overrides.values():
             for zone in zones.values():
                 engine.replace_zone(zone)
@@ -73,18 +82,27 @@ class ZoneEditor:
         with self._lock:
             previous = self._overrides.get(camera_id, {})
             if edited != previous.get(zone_id, zones[zone_id]):
-                updated = {**self._overrides, camera_id: {**previous, zone_id: edited}}
-                self._write(updated)
+                updated = {**previous, zone_id: edited}
+                record = {
+                    "source_fingerprint": self._sources[camera_id],
+                    "zones": {
+                        zid: [point.model_dump() for point in zone.points]
+                        for zid, zone in updated.items()
+                    },
+                }
+                records = {**self._records, camera_id: record}
+                self._write(records)
                 self._engine.replace_zone(edited)
-                self._overrides = updated
+                self._records = records
+                self._overrides[camera_id] = updated
         return edited.model_dump()
 
-    def _load(self) -> dict[str, dict[str, ZoneConfig]]:
+    def _load(self) -> tuple[dict[str, object], dict[str, dict[str, ZoneConfig]]]:
         try:
             if self._path.is_symlink():
                 raise ValueError("arquivo de calibração é um link")
             if not self._path.exists():
-                return {}
+                return {}, {}
             if not self._path.is_file():
                 raise ValueError("caminho da calibração não é um arquivo")
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -110,21 +128,11 @@ class ZoneEditor:
                     overrides.setdefault(camera_id, {})[zone_id] = self._with_points(
                         camera_zones[zone_id], points
                     )
-            return overrides
+            return data, overrides
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"Não foi possível carregar {self._path.name}: {exc}") from exc
 
-    def _write(self, overrides: dict[str, dict[str, ZoneConfig]]) -> None:
-        data = {
-            camera_id: {
-                "source_fingerprint": self._sources[camera_id],
-                "zones": {
-                    zone_id: [point.model_dump() for point in zone.points]
-                    for zone_id, zone in zones.items()
-                },
-            }
-            for camera_id, zones in overrides.items()
-        }
+    def _write(self, data: dict[str, object]) -> None:
         temp_path = None
         try:
             with NamedTemporaryFile(
