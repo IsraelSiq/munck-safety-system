@@ -8,7 +8,7 @@ import shutil
 import socket
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -592,7 +592,7 @@ def test_retention_isolates_backend_failures(tmp_path, quiet_alarm, monkeypatch,
     assert any(e["event"] == warning for e in logs)
     with store._ro_conn() as conn:
         assert conn.execute("SELECT COUNT(*) FROM events WHERE ts = 0").fetchone() == (
-            int(backend == "sqlite"),
+            int(backend in ("sqlite", "jpg")),
         )
     assert old.exists() == (backend == "jpg")
     assert path.read_bytes() == (
@@ -766,6 +766,119 @@ def test_snapshot_replaced_after_stat_is_not_deleted(tmp_path, quiet_alarm, monk
     assert not incoming.exists()
     assert candidate.read_bytes() == b"\xff\xd8\xffreplacement"
     assert list(snapshots.iterdir()) == [candidate]
+
+
+def test_sqlite_purge_does_not_reopen_database_during_transient_root_swap(tmp_path, monkeypatch):
+    import sqlite3
+
+    evidence = tmp_path / "evidence"
+    outside = tmp_path / "outside"
+    parked = tmp_path / "parked"
+    store = EventStore(str(evidence / "events.db"))
+    foreign = EventStore(str(outside / "events.db"))
+    store.save(_event(camera_id="original", timestamp=1))
+    foreign.save(_event(camera_id="foreign", timestamp=2))
+    foreign.close()
+    connect = sqlite3.connect
+
+    def connect_during_swap(*args, **kwargs):
+        evidence.rename(parked)
+        try:
+            outside.rename(evidence)
+            try:
+                return connect(*args, **kwargs)
+            finally:
+                evidence.rename(outside)
+        finally:
+            parked.rename(evidence)
+
+    raced_connect = Mock(side_effect=connect_during_swap)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", raced_connect)
+        assert store.purge_old(10) == 1
+        with store._ro_conn() as conn:
+            assert conn.execute("SELECT camera_id FROM events").fetchall() == []
+        store.close()
+        raced_connect.assert_not_called()
+
+    restored_foreign = EventStore(str(outside / "events.db"))
+    try:
+        with restored_foreign._ro_conn() as conn:
+            assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
+    finally:
+        restored_foreign.close()
+
+
+def test_expired_linked_snapshot_with_failed_unlink_is_retried(dashboard, monkeypatch):
+    from munck_safety.app import _purge_expired
+
+    _, cfg, store, alarm, artifacts = dashboard
+    now = time.time()
+    old = now - 8 * 86400
+    alarm.handle(_event(camera_id="expired_snapshot", timestamp=old))
+    store.save(_event(camera_id="expired_no_snapshot", timestamp=old))
+    candidate, = (artifacts / "snapshots").glob("*.jpg")
+    _backdate(candidate, now + 86400)
+    unlink = os.unlink
+    failed = False
+
+    def fail_once(path, **kwargs):
+        nonlocal failed
+        if Path(path).name == candidate.name and not failed:
+            failed = True
+            raise PermissionError("snapshot bloqueado")
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", fail_once)
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert failed and candidate.is_file()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT camera_id, snapshot FROM events").fetchall() == [
+            ("expired_snapshot", candidate.name),
+        ]
+    assert store.query()["total"] == 0
+    assert "expired_snapshot" not in store.export_csv()
+    assert _request(cfg, f"/snapshots/{candidate.name}")[0].status == 404
+    assert not (artifacts / "events.jsonl").read_bytes()
+
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert not candidate.exists()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("fail_delete", [False, True])
+def test_pending_snapshot_table_handles_duplicates_and_cleans_up(tmp_path, fail_delete):
+    import sqlite3
+
+    pending = "snapshot_pending.jpg"
+    stale = "snapshot_stale.jpg"
+    with closing(EventStore(str(tmp_path / "events.db"))) as store:
+        store.save(_event(timestamp=1), snapshot_path=pending)
+        store.save(_event(timestamp=2), snapshot_path=stale)
+        with store._conn() as conn:
+            conn.execute("CREATE TEMP TABLE pending_snapshots (name PRIMARY KEY)")
+            conn.execute("INSERT INTO pending_snapshots VALUES (?)", (stale,))
+            if fail_delete:
+                conn.execute(
+                    "CREATE TRIGGER deny_delete BEFORE DELETE ON events "
+                    "BEGIN SELECT RAISE(ABORT, 'delete blocked'); END"
+                )
+
+        if fail_delete:
+            with pytest.raises(sqlite3.IntegrityError, match="delete blocked"):
+                store.purge_old(10, pending_snapshots=[pending, pending])
+        else:
+            assert store.purge_old(10, pending_snapshots=[pending, pending]) == 1
+
+        with store._ro_conn() as conn:
+            assert conn.execute(
+                "SELECT name FROM sqlite_temp_master WHERE name = 'pending_snapshots'"
+            ).fetchone() is None
+            expected = [(pending,), (stale,)] if fail_delete else [(pending,)]
+            assert conn.execute("SELECT snapshot FROM events ORDER BY ts").fetchall() == expected
 
 
 def test_snapshot_purge_with_zero_direntry_identity(tmp_path, quiet_alarm, monkeypatch):

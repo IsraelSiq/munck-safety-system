@@ -285,29 +285,41 @@ class AlarmManager:
         except Exception as exc:
             log.warning("event_log_error", error=str(exc))
 
-    def purge_older_than(self, cutoff_ts: float) -> None:
-        """Descarta snapshots (inclusive órfãos) e linhas JSONL anteriores a cutoff_ts."""
+    def purge_older_than(self, cutoff_ts: float) -> set[str] | None:
+        """Purga arquivos e retorna os snapshots pendentes; None se não pôde classificá-los."""
         with self._snapshot_lock:
-            snapshots = self._purge_snapshots(cutoff_ts)
+            snapshots, pending = self._purge_snapshots(cutoff_ts)
         records = self._purge_event_log(cutoff_ts)
         if snapshots or records:
             log.info("artifacts_purged", snapshots=snapshots, jsonl_records=records)
+        return pending
 
-    def _purge_snapshots(self, cutoff_ts: float) -> int:
+    def _purge_snapshots(self, cutoff_ts: float) -> tuple[int, set[str] | None]:
         try:
             linked = self._store.snapshot_retention(cutoff_ts) if self._store else {}
+        except sqlite3.Error as exc:
+            log.warning("snapshot_purge_failed", error=type(exc).__name__)
+            return 0, None
+        try:
             with self._directories(snapshots=True) as (_, snapshots):
                 return self._purge_snapshot_entries(snapshots, cutoff_ts, linked)
-        except (OSError, sqlite3.Error) as exc:
+        except OSError as exc:
             log.warning("snapshot_purge_failed", error=type(exc).__name__)
-            return 0
+            return 0, {
+                name for name, current in linked.items()
+                if not current and SNAPSHOT_NAME_RE.fullmatch(name)
+            }
 
-    def _purge_snapshot_entries(self, target, cutoff_ts: float, linked: dict[str, bool]) -> int:
+    def _purge_snapshot_entries(
+        self, target, cutoff_ts: float, linked: dict[str, bool],
+    ) -> tuple[int, set[str]]:
         removed = 0
+        pending = set()
         with os.scandir(target) as entries:
             for entry in entries:
                 if not SNAPSHOT_NAME_RE.fullmatch(entry.name) or linked.get(entry.name) is True:
                     continue
+                deleted = 0
                 try:
                     info = os.stat(
                         _at(target, entry.name), dir_fd=_fd(target), follow_symlinks=False,
@@ -315,11 +327,14 @@ class AlarmManager:
                     if stat.S_ISREG(info.st_mode) and (
                         entry.name in linked or info.st_mtime < cutoff_ts
                     ):
-                        removed += self._remove_snapshot(target, entry.name, info)
+                        deleted = self._remove_snapshot(target, entry.name, info)
                 except OSError as exc:
                     log.warning("snapshot_purge_failed", file=entry.name,
                                 error=type(exc).__name__)
-        return removed
+                removed += deleted
+                if not deleted and entry.name in linked:
+                    pending.add(entry.name)
+        return removed, pending
 
     def _remove_snapshot(self, target, name: str, expected: os.stat_result) -> int:
         staging_name = f".purge-{secrets.token_hex(16)}"

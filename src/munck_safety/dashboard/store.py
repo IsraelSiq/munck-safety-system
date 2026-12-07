@@ -3,7 +3,7 @@ Persistência de eventos em SQLite para auditoria e dashboard.
 
 Decisões:
   - SQLite: sem dependências de servidor, portátil no Jetson.
-  - WAL mode: leituras do dashboard não bloqueiam escritas do pipeline.
+  - WAL mode: transações duráveis, com checkpoint explícito na retenção.
   - Retenção configurável: eventos antigos são removidos automaticamente.
   - Exportação CSV para integrações externas.
 """
@@ -16,7 +16,7 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
@@ -102,7 +102,7 @@ class EventStore:
         finally:
             os.close(fd)
         os.chmod(self._path, 0o600)
-        self._init_db()
+        self._connection: sqlite3.Connection | None = self._open_db()
 
     # ------------------------------------------------------------------
     # Escrita
@@ -139,14 +139,37 @@ class EventStore:
             if cursor.rowcount != 1:
                 raise ValueError("Evento de calibração não encontrado.")
 
-    def purge_old(self, cutoff_ts: float | None = None) -> int:
-        """Remove eventos anteriores ao corte (por padrão, retention_days atrás)."""
+    def purge_old(
+        self, cutoff_ts: float | None = None, *,
+        pending_snapshots: Collection[str] | None = (),
+    ) -> int:
+        """Remove eventos vencidos, preservando referências ainda pendentes de purga."""
         if cutoff_ts is None:
             cutoff_ts = self._cutoff()
         with self._conn() as conn:
             conn.execute("PRAGMA secure_delete=ON")
-            cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff_ts,))
-            removed = cur.rowcount
+            if pending_snapshots:
+                conn.execute("DROP TABLE IF EXISTS temp.pending_snapshots")
+                conn.execute("BEGIN")
+            try:
+                where = "ts < ?"
+                if pending_snapshots is None:
+                    where += " AND snapshot IS NULL"
+                elif pending_snapshots:
+                    conn.execute("CREATE TEMP TABLE pending_snapshots (name PRIMARY KEY)")
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO pending_snapshots VALUES (?)",
+                        ((name,) for name in pending_snapshots),
+                    )
+                    where += (
+                        " AND (snapshot IS NULL OR snapshot NOT IN"
+                        " (SELECT name FROM temp.pending_snapshots))"
+                    )
+                cur = conn.execute(f"DELETE FROM events WHERE {where}", (cutoff_ts,))
+                removed = cur.rowcount
+            finally:
+                if pending_snapshots:
+                    conn.execute("DROP TABLE IF EXISTS temp.pending_snapshots")
         # Sempre: um checkpoint que um leitor bloqueou fica para o ciclo seguinte.
         self._checkpoint_wal()
         if removed:
@@ -165,16 +188,28 @@ class EventStore:
             }
 
     def close(self) -> None:
-        """Encerramento: aplica e trunca o WAL; o SQLite remove os sidecars ao fechar."""
-        try:
-            self._checkpoint_wal()
-        except sqlite3.Error as exc:
-            log.warning("wal_checkpoint_failed", error=type(exc).__name__)
+        """Aplica e trunca o WAL antes de fechar a conexão."""
+        with self._lock:
+            conn = self._connection
+            if conn is None:
+                return
+            try:
+                self._check_db_location()
+                self._truncate_wal(conn)
+            except sqlite3.Error as exc:
+                log.warning("wal_checkpoint_failed", error=type(exc).__name__)
+            finally:
+                self._connection = None
+                conn.close()
 
     def _checkpoint_wal(self) -> None:
         """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
         with self._conn() as conn:
-            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            self._truncate_wal(conn)
+
+    @staticmethod
+    def _truncate_wal(conn: sqlite3.Connection) -> None:
+        busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if busy:
             log.warning("wal_checkpoint_incomplete")
 
@@ -326,10 +361,24 @@ class EventStore:
             params.append(until_ts)
         return " WHERE " + " AND ".join(clauses), params
 
-    def _init_db(self) -> None:
-        with self._conn() as conn:
+    def _open_db(self) -> sqlite3.Connection:
+        self._check_db_location()
+        conn = sqlite3.connect(
+            _sqlite_uri(self._path, "rw"), uri=True, timeout=10, check_same_thread=False,
+        )
+        try:
+            # Não deixe o fechamento remover sidecars por um caminho que pode ter mudado.
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            self._check_db_location()
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(_SCHEMA)
+            self._check_db_location()
+        except BaseException:
+            conn.close()
+            raise
         log.info("event_store_ready", path=str(self._path))
+        return conn
 
     def _check_db_location(self) -> None:
         try:
@@ -348,25 +397,21 @@ class EventStore:
     def _conn(self) -> Generator[sqlite3.Connection, None, None]:
         with self._lock:
             self._check_db_location()
-            conn = sqlite3.connect(_sqlite_uri(self._path, "rw"), uri=True, timeout=10)
+            conn = self._connection
+            if conn is None:
+                raise sqlite3.ProgrammingError("banco de evidências fechado")
             try:
-                self._check_db_location()
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA foreign_keys=ON")
                 yield conn
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
-            finally:
-                conn.close()
 
     @contextmanager
     def _ro_conn(self) -> Generator[sqlite3.Connection, None, None]:
-        self._check_db_location()
-        conn = sqlite3.connect(_sqlite_uri(self._path, "ro"), uri=True, timeout=5)
-        try:
-            self._check_db_location()
-            yield conn
-        finally:
-            conn.close()
+        with self._conn() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            try:
+                yield conn
+            finally:
+                conn.execute("PRAGMA query_only=OFF")
