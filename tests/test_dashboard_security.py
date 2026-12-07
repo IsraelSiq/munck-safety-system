@@ -130,6 +130,21 @@ def test_s1_host_header_externo_e_bloqueado(dashboard, host):
     assert resp.getheader("Access-Control-Allow-Origin") is None
 
 
+@pytest.mark.parametrize(("path", "status"), [("/", 200), ("/snapshots/missing.jpg", 404)])
+def test_dashboard_html_bloqueia_enquadramento(dashboard, path, status):
+    _, cfg, *_ = dashboard
+    conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=5)
+    try:
+        conn.request("GET", path, headers={"Accept": "text/html"})
+        resp = conn.getresponse()
+        assert resp.status == status
+        assert resp.headers.get_content_type() == "text/html"
+        assert resp.getheader("X-Frame-Options") == "DENY"
+        assert resp.getheader("Content-Security-Policy") == "frame-ancestors 'none'"
+    finally:
+        conn.close()
+
+
 def test_s1_host_header_local_aceito(dashboard):
     _, cfg, *_ = dashboard
     for host in (f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", "localhost"):

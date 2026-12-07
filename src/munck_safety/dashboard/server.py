@@ -1571,12 +1571,18 @@ class _Handler(BaseHTTPRequestHandler):
                 "ou expirada pela política de retenção).</p>"
                 "<a href=\"/\">← Voltar ao painel</a></div></body></html>"
             )
-            self._send(404, html.encode(), "text/html; charset=utf-8")
+            self._send_html(html, status=404)
             return
         self._send(404, "Evidência não encontrada".encode(), "text/plain; charset=utf-8")
 
-    def _send_html(self, html: str) -> None:
-        self._send(200, html.encode(), "text/html; charset=utf-8")
+    def _send_html(self, html: str, *, status: int = 200) -> None:
+        self._send(
+            status, html.encode(), "text/html; charset=utf-8",
+            headers={
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "frame-ancestors 'none'",
+            },
+        )
 
     def _send_json(self, data: object) -> None:
         body = json.dumps(data, ensure_ascii=False, default=str).encode()
