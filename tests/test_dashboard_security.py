@@ -9,7 +9,7 @@ import socket
 import subprocess
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -28,6 +28,7 @@ from munck_safety.config import (
 )
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.dashboard.server import _HTML
+from munck_safety.dashboard.store import _sqlite_uri
 from munck_safety.models import EventKind, SafetyEvent, Severity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -790,6 +791,21 @@ def test_snapshot_purge_with_zero_direntry_identity(tmp_path, quiet_alarm, monke
     alarm.purge_older_than(7200)
 
     assert not candidate.exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        (PurePosixPath("/evidence/events.db"), "file:///evidence/events.db"),
+        (PureWindowsPath(r"C:\evidence\events.db"), "file:///C:/evidence/events.db"),
+        (PurePosixPath("/evidence/old #?.db"), "file:///evidence/old%20%23%3F.db"),
+        (PureWindowsPath(r"\\server\share\events.db"), "file:////server/share/events.db"),
+        (PureWindowsPath(r"\\server\share\old #.db"), "file:////server/share/old%20%23.db"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["rw", "ro"])
+def test_sqlite_uri_keeps_authority_empty_and_escapes_path(path, uri, mode):
+    assert _sqlite_uri(path, mode) == f"{uri}?mode={mode}"
 
 
 def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):

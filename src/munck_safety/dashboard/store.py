@@ -19,7 +19,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TypedDict
 
 from munck_safety.logging_cfg import get_logger
@@ -46,6 +46,14 @@ CREATE INDEX IF NOT EXISTS idx_events_kind     ON events(kind);
 CREATE INDEX IF NOT EXISTS idx_events_severity ON events(severity);
 CREATE INDEX IF NOT EXISTS idx_events_zone     ON events(zone_id);
 """
+
+
+def _sqlite_uri(path: PurePath, mode: str) -> str:
+    uri = path.as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        # SQLite exige autoridade vazia para caminhos UNC.
+        uri = uri.replace("file://", "file:////", 1)
+    return f"{uri}?mode={mode}"
 
 
 class _StoredEvent(TypedDict):
@@ -340,7 +348,7 @@ class EventStore:
     def _conn(self) -> Generator[sqlite3.Connection, None, None]:
         with self._lock:
             self._check_db_location()
-            conn = sqlite3.connect(f"{self._path.as_uri()}?mode=rw", uri=True, timeout=10)
+            conn = sqlite3.connect(_sqlite_uri(self._path, "rw"), uri=True, timeout=10)
             try:
                 self._check_db_location()
                 conn.execute("PRAGMA journal_mode=WAL")
@@ -356,7 +364,7 @@ class EventStore:
     @contextmanager
     def _ro_conn(self) -> Generator[sqlite3.Connection, None, None]:
         self._check_db_location()
-        conn = sqlite3.connect(f"{self._path.as_uri()}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(_sqlite_uri(self._path, "ro"), uri=True, timeout=5)
         try:
             self._check_db_location()
             yield conn
