@@ -49,6 +49,23 @@ o app não calcula nem verifica distâncias físicas a partir desses pontos.
 
 ## Calibração de zonas
 
+Há dois caminhos: o editor do dashboard, que ajusta polígonos N1/N2 com o
+app em execução, e o script com interface gráfica do OpenCV, que gera uma
+entrada para copiar no perfil JSON. Os dois trabalham em coordenadas
+normalizadas do quadro e não medem distâncias físicas.
+
+### Editor no dashboard
+
+Defina `"zone_editor_enabled": true` no objeto `dashboard` do perfil e pause
+a operação antes de editar (veja o
+[README](../README.md#editar-zonas-n1n2-no-dashboard) e a
+[arquitetura](ARCHITECTURE.md#editor-de-zonas-n1n2)). As áreas exibidas são
+percentuais da imagem, não metros quadrados. A mudança vale imediatamente,
+gera um evento `ZONE_CALIBRATION` e fica na pasta de evidências, separada
+por perfil e por câmera, sem alterar o JSON da instalação.
+
+### Script com interface gráfica
+
 Use o [ambiente GUI separado](INSTALL-DEMO.md#preview-e-calibração-opcionais-com-interface-gráfica).
 
 ```bash

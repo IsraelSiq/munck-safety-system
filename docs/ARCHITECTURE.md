@@ -10,6 +10,9 @@ flowchart TD
     Capture --> Person["PersonDetector: YOLO + ByteTrack"]
     Person --> Rules["RulesEngine: zonas por câmera, com operação ativa"]
     HTTP -->|alternância local com opt-in| Rules
+    HTTP -->|calibração local com opt-in| Editor["ZoneEditor: polígonos calibrados por perfil e câmera"]
+    Editor -->|substitui a zona em execução| Rules
+    Editor -->|ZONE_CALIBRATION| Store
     Rules -->|estado e alertas ativos| HTTP
     Person --> JPEG["Anotações e JPEG"]
     JPEG --> HTTP["DashboardServer opcional: HTTP / MJPEG / SSE"]
@@ -57,7 +60,10 @@ periódico.
 `Polygon.contains`: a borda não conta como dentro. Avalia todos os polígonos
 da câmera independentemente e retorna a ocupação imediata
 `{zone_id: {track_id, ...}}`, antes da confirmação do alerta. A configuração
-rejeita IDs de câmera e IDs de zona duplicados.
+rejeita IDs de câmera e IDs de zona duplicados. Os polígonos partem do
+perfil JSON e podem ser substituídos pelo [editor de zonas](#editor-de-zonas-n1n2);
+trocar um polígono zera as contagens de confirmação e de saída dos tracks
+daquela zona.
 
 - Fora da operação, a ocupação é vazia. `--operation-active` define o
   estado inicial. Com opt-in, o dashboard permite alternar o estado em
@@ -95,7 +101,8 @@ rejeita IDs de câmera e IDs de zona duplicados.
 `severity`, `camera_id`, `track_id`, `zone_id`, `message`,
 timestamp de relógio e frame opcional. Os registros JSONL usam `ts` UTC
 em ISO 8601; consultas ao SQLite incluem também o nome relativo do snapshot
-quando salvo.
+quando salvo. `ZONE_CALIBRATION` (INFO) registra mudanças feitas no
+editor de zonas.
 
 `HealthMonitor.tick` verifica timeout das câmeras, disponibilidade do modelo
 de pessoas e disco livre no filesystem raiz. Uma câmera recém-aberta tem
@@ -173,20 +180,62 @@ câmeras até o SSE reconectar. **Limitação conhecida:** o contador
 | Endpoint | Retorno |
 |---|---|
 | `GET /` | Dashboard embutido. |
-| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable`, `active_alerts`, `model_available` e `uptime_s`. |
+| `GET /api/summary` | Contagens por tipo e severidade, até 10 eventos recentes, `cameras`, `camera_status` (`online` e `has_frame`), `cameras_online`, `operation_active`, `operation_toggleable`, `active_alerts`, `model_available`, `uptime_s` e, com o editor habilitado, `zone_editor: true`. |
 | `GET /api/events` | Histórico paginado do SQLite (mais novo primeiro); filtros `kind`, `severity`, `camera_id`, `zone_id`; parâmetros `page` (a partir de 1) e `page_size` (1–500, padrão configurável). |
 | `GET /api/export.csv` | Download dos eventos do SQLite em CSV; aceita filtro `kind`. |
 | `GET /snapshots/<arquivo>` | JPEG de `snapshots/` pelo nome retornado em `snapshot`; exige referência por evento dentro da retenção. Se indisponível, retorna 404, com página em português para clientes que aceitam HTML. |
 | `GET /camera/<camera_id>/stream` | Stream MJPEG. |
 | `GET /events/stream` | SSE: até 200 eventos recentes em ordem cronológica com `is_replay: true`, depois eventos ao vivo e pings. A inscrição ocorre antes da consulta inicial e o ID evita repetir eventos presentes no histórico. |
+| `GET /api/zones/<camera_id>` | Polígonos N1/N2 da câmera (`zone_id`, `camera_id`, `label`, `level`, `points`). Só com o editor habilitado. |
+| `GET /api/zone-frame/<camera_id>` | Último quadro processado da câmera em JPEG, sem anotações, com `Cache-Control: no-store`. Só com o editor habilitado; 404 se ainda não houver quadro. |
+| `POST /api/zones/<camera_id>` | Salva um polígono com JSON `{"zone_id", "points", "previous_points", "confirm": true}` e retorna a zona salva. Requer editor habilitado, operação pausada, origem local, token da interface e `previous_points` iguais à zona atual (senão 409 com a zona `current`). |
 | `POST /api/operation` | Altera o estado com JSON `{"active": true}` ou `{"active": false}` e retorna `operation_active`. Requer opt-in, origem local correspondente ao dashboard e token da interface; fica indisponível no encerramento. |
 
+As respostas HTML (página e 404 em HTML) enviam `X-Frame-Options: DENY`
+e `Content-Security-Policy: frame-ancestors 'none'` para impedir que o
+dashboard seja exibido dentro de frames de outros sites.
 Não há autenticação nem TLS; quando ativo, o servidor integrado exige
 `localhost` ou IPv4 de loopback e valida o cabeçalho HTTP `Host`. Não
 exponha por proxy ou túnel. Não inicie o
 [legado `web_server.py`](CLOUD_DEMO.md): é separado, usa Flask e Socket.IO
 e escuta em `127.0.0.1:5000` por padrão. `MUNCK_WEB_HOST=0.0.0.0`
 exporia o legado em todas as interfaces.
+
+### Editor de zonas N1/N2
+
+Desativado por padrão (`dashboard.zone_editor_enabled`, false em todos os
+perfis de `config/`). Desativado, a página não inclui o editor e os
+endpoints `/api/zones/` e `/api/zone-frame/` retornam 404. Ativado, cada
+cartão de câmera ganha **Editar zonas**, habilitado com a câmera online e
+com imagem. O editor congela o último quadro sem anotações, lista os
+polígonos N1 (atenção) e N2 (perigo) da câmera e permite adicionar e
+arrastar vértices, remover o último ou redesenhar. Se a câmera
+não tiver zona de um nível no perfil, o editor oferece um polígono vazio
+desse nível (`<camera_id>_attention` ou `<camera_id>_critical`). O nível e
+a câmera de uma zona não mudam.
+
+Salvar exige a operação pausada e a confirmação explícita da mudança. A
+interface compara as áreas atual e proposta como percentual do quadro, não
+em metros quadrados, e avisa quando a mudança reduz a cobertura (com
+destaque para N2). O servidor valida de 3 a 64 vértices com `x` e `y` em
+[0,1], sem vértices repetidos, cruzamentos ou área nula, e rejeita a
+gravação se a zona mudou desde a abertura do editor.
+
+Cada mudança efetiva grava primeiro um evento `ZONE_CALIBRATION` no SQLite
+com câmera, zona, vértices e áreas antes/depois e `status: pending`. Em
+seguida, `ZoneEditor` grava o arquivo de calibração e substitui a zona no
+`RulesEngine`; o evento passa a `applied` ou, em caso de falha,
+`not_applied`, sem trocar a calibração anterior. O evento é publicado no
+SSE e aparece no log do painel; não passa pelo `AlarmManager`, portanto
+não vai para `events.jsonl` nem toca som.
+
+As calibrações ficam em `zone-overrides-<hash do perfil>.json` na pasta
+de evidências, com uma entrada por câmera ligada à impressão da fonte. Na
+partida, o app as aplica quando o perfil (`--config`), a pasta de
+evidências e a fonte da câmera são os mesmos, mesmo com o editor
+desativado. O JSON do perfil não é alterado. Trocar a fonte de uma câmera
+(inclusive por `--source`) ignora a calibração anterior dela; zonas que
+não existem mais no perfil são ignoradas com aviso no log.
 
 ## Replay do benchmark
 
@@ -209,7 +258,7 @@ referência do Blender. Não mede a latência do dashboard ou do alarme.
 | `health` | `heartbeat_interval_s` (10; também é a cadência das verificações) e `camera_timeout_s` (5). |
 | `ppe_detector` | `enabled` (false), `model_path` (`yolo11n-ppe.pt`), `confidence_threshold` (0,4), `device` (`cpu`). |
 | `ppe_zones` | Vazia por padrão; entradas com `zone_id` cadastrado em `zones`, lista `required_ppe`, `confirmation_window_s` (5) e `cooldown_s` (30). |
-| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true nos perfis `demo.json` e `blender_4cameras.json`). |
+| `dashboard` | `enabled` (true), `host` (`127.0.0.1`), `port` (8080), `retention_days` (30, mínimo 1; aplica-se mesmo sem dashboard), `db_path` (`artifacts/events.db`), `page_size` (50), `allow_operation_toggle` (false; true nos perfis `demo.json` e `blender_4cameras.json`), `zone_editor_enabled` (false; habilita o editor de zonas e o JPEG bruto). |
 | `log_level` | Nível do log estruturado; padrão `INFO`. |
 
 `--evidence-dir` sobrescreve `alarm.artifacts_dir` e `dashboard.db_path`.
