@@ -33,7 +33,8 @@ def _free_port() -> int:
 @pytest.fixture
 def running_server(tmp_path):
     artifacts = tmp_path / "artifacts"
-    (artifacts / "snapshots").mkdir(parents=True)
+    artifacts.mkdir(mode=0o700)
+    (artifacts / "snapshots").mkdir(mode=0o700)
     (artifacts / "snapshots" / "snapshot_valido.jpg").write_bytes(b"\xff\xd8\xffjpeg-bytes")
     (tmp_path / "secret.txt").write_text("conteudo sigiloso")
 

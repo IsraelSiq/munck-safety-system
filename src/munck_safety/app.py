@@ -375,11 +375,12 @@ def main(argv=None) -> int:
 
 def _purge_expired(store: EventStore, alarm: AlarmManager, retention_days: int) -> None:
     """Aplica a mesma retenção ao SQLite, aos snapshots e ao JSONL."""
+    cutoff_ts = time.time() - retention_days * 86400
+    pending_snapshots = alarm.purge_older_than(cutoff_ts)
     try:
-        store.purge_old()
+        store.purge_old(cutoff_ts, pending_snapshots=pending_snapshots)
     except sqlite3.Error as exc:
         log.warning("event_purge_failed", error=type(exc).__name__)
-    alarm.purge_older_than(time.time() - retention_days * 86400)
 
 
 def _push_frame_to_dashboard(
