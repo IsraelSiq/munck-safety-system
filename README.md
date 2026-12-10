@@ -172,14 +172,28 @@ desligado por padrão. Não controla o Munck, a captura nem a inferência de pes
 
 - `alarm.artifacts_dir` guarda `events.jsonl` e os JPGs em `snapshots/`;
   `dashboard.db_path` define o SQLite separadamente. `--evidence-dir`
-  reúne os três na mesma pasta. A pasta de evidências e `snapshots/` usam
-  permissão só do dono (0700) e não podem ser links simbólicos.
+  reúne os três na mesma pasta. No POSIX, a pasta de evidências, `snapshots/` e
+  a pasta do SQLite devem pertencer ao usuário efetivo e ter modo `0700`.
+  Na partida, pastas do próprio usuário sem escrita para grupo/outros (por
+  exemplo, `0755`) são ajustadas para `0700`. Pastas graváveis por grupo/outros
+  ou de outro dono são recusadas. Durante a execução, qualquer acesso para
+  grupo/outros também é recusado. Nenhuma dessas pastas pode ser
+  um link ou uma junção. Os ancestrais devem pertencer ao usuário ou ao root e
+  não permitir escrita por grupo/outros, exceto em diretórios com sticky bit
+  (como `/tmp`), onde as entradas do caminho também devem ter dono confiável.
+- Esta POC local confia no usuário que a executa e no administrador do sistema:
+  outros processos com o mesmo UID ou privilégios de administrador ficam fora
+  desse isolamento. No Windows, use uma pasta com ACL restrita a esse usuário;
+  a aplicação não valida ACLs. SQLite roda no processo da aplicação, sem worker.
 - Snapshots são gravados em `INTRUSION_START` (N2) e `MODEL_UNAVAILABLE`, quando há frame e
-  `alarm.save_snapshots` está ligado. JPGs de versões anteriores na raiz da pasta
-  são movidos para `snapshots/` na partida.
+  `alarm.save_snapshots` está ligado. O JPG de registro usa qualidade 70 e no máximo
+  640 px no lado maior, sem ampliar a imagem nem alterar o frame de detecção.
+  JPGs legados na raiz da pasta são movidos para `snapshots/` na partida.
 - `dashboard.retention_days` (padrão 30, mínimo 1) vale para eventos do SQLite,
-  snapshots e linhas do JSONL. O descarte roda na partida e depois a cada hora;
-  as leituras do dashboard já ignoram eventos vencidos mesmo antes do descarte.
+  snapshots e linhas do JSONL, com um único instante de corte por ciclo. JPGs
+  vinculados ficam enquanto houver evento vigente; só JPGs órfãos vencem pela
+  data de modificação. O descarte roda na partida e depois a cada hora; as
+  leituras do dashboard já ignoram eventos vencidos mesmo antes do descarte.
 - `artifacts/` e `videos/` estão no `.gitignore`.
 
 ## ⚙️ Configuração de Zonas

@@ -3,7 +3,7 @@ Persistência de eventos em SQLite para auditoria e dashboard.
 
 Decisões:
   - SQLite: sem dependências de servidor, portátil no Jetson.
-  - WAL mode: leituras do dashboard não bloqueiam escritas do pipeline.
+  - WAL mode: transações duráveis, com checkpoint explícito na retenção.
   - Retenção configurável: eventos antigos são removidos automaticamente.
   - Exportação CSV para integrações externas.
 """
@@ -13,18 +13,22 @@ import csv
 import io
 import os
 import sqlite3
+import stat
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TypedDict
 
+from munck_safety._evidence import prepare_private_directory, private_directory_stat
 from munck_safety.logging_cfg import get_logger
 from munck_safety.models import EventKind, SafetyEvent
 
 log = get_logger(__name__)
+
+_OPEN_LOCK = threading.Lock()
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -45,6 +49,42 @@ CREATE INDEX IF NOT EXISTS idx_events_kind     ON events(kind);
 CREATE INDEX IF NOT EXISTS idx_events_severity ON events(severity);
 CREATE INDEX IF NOT EXISTS idx_events_zone     ON events(zone_id);
 """
+
+
+def _sqlite_uri(path: PurePath, mode: str) -> str:
+    uri = path.as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        # SQLite exige autoridade vazia para caminhos UNC.
+        uri = uri.replace("file://", "file:////", 1)
+    return f"{uri}?mode={mode}"
+
+
+def _open_fd_identities() -> dict[int, tuple[int, int]] | None:
+    for directory in ("/proc/self/fd", "/dev/fd"):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        identities = {}
+        for name in names:
+            if name.isdecimal():
+                fd = int(name)
+                try:
+                    info = os.fstat(fd)
+                except OSError:
+                    continue
+                identities[fd] = (info.st_dev, info.st_ino)
+        return identities
+    return None
+
+
+def _check_db_file(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode) or (
+        os.name == "posix" and (
+            info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o022
+        )
+    ):
+        raise sqlite3.OperationalError("arquivo SQLite de evidências redirecionado ou inseguro")
 
 
 class _StoredEvent(TypedDict):
@@ -78,15 +118,41 @@ class EventStore:
     """
 
     def __init__(self, db_path: str, retention_days: int = 30) -> None:
-        self._path = Path(db_path)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        path = Path(db_path)
+        try:
+            parent = prepare_private_directory(path.parent)
+            self._parent_stat = private_directory_stat(parent)
+        except (OSError, RuntimeError) as exc:
+            raise sqlite3.OperationalError(str(exc)) from exc
+        self._path = parent / path.name
         self._retention_days = retention_days
         self._lock = threading.Lock()
         # Cria o banco já privado (0600) antes de o SQLite abri-lo.
-        os.close(os.open(self._path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-                         0o600))
-        os.chmod(self._path, 0o600)
-        self._init_db()
+        self._check_existing_files()
+        flags = (
+            os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(self._path, flags, 0o600)
+        try:
+            self._db_stat = os.fstat(fd)
+            _check_db_file(self._db_stat)
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            else:
+                os.chmod(self._path, 0o600)
+        finally:
+            os.close(fd)
+        self._connection: sqlite3.Connection | None = self._open_db()
+
+    def _check_existing_files(self) -> None:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = self._path.with_name(self._path.name + suffix)
+            try:
+                info = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            _check_db_file(info)
 
     # ------------------------------------------------------------------
     # Escrita
@@ -123,27 +189,79 @@ class EventStore:
             if cursor.rowcount != 1:
                 raise ValueError("Evento de calibração não encontrado.")
 
-    def purge_old(self) -> int:
-        """Remove eventos mais antigos que retention_days. Retorna registros removidos."""
-        cutoff = self._cutoff()
+    def purge_old(
+        self, cutoff_ts: float | None = None, *,
+        pending_snapshots: Collection[str] | None = (),
+    ) -> int:
+        """Remove eventos vencidos, preservando referências ainda pendentes de purga."""
+        if cutoff_ts is None:
+            cutoff_ts = self._cutoff()
         with self._conn() as conn:
             conn.execute("PRAGMA secure_delete=ON")
-            cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
-            removed = cur.rowcount
+            if pending_snapshots:
+                conn.execute("DROP TABLE IF EXISTS temp.pending_snapshots")
+                conn.execute("BEGIN")
+            try:
+                where = "ts < ?"
+                if pending_snapshots is None:
+                    where += " AND snapshot IS NULL"
+                elif pending_snapshots:
+                    conn.execute("CREATE TEMP TABLE pending_snapshots (name PRIMARY KEY)")
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO pending_snapshots VALUES (?)",
+                        ((name,) for name in pending_snapshots),
+                    )
+                    where += (
+                        " AND (snapshot IS NULL OR snapshot NOT IN"
+                        " (SELECT name FROM temp.pending_snapshots))"
+                    )
+                cur = conn.execute(f"DELETE FROM events WHERE {where}", (cutoff_ts,))
+                removed = cur.rowcount
+            finally:
+                if pending_snapshots:
+                    conn.execute("DROP TABLE IF EXISTS temp.pending_snapshots")
         # Sempre: um checkpoint que um leitor bloqueou fica para o ciclo seguinte.
         self._checkpoint_wal()
         if removed:
             log.info("events_purged", count=removed, retention_days=self._retention_days)
         return removed
 
+    def snapshot_retention(self, cutoff_ts: float) -> dict[str, bool]:
+        """Mapeia cada JPG vinculado à existência de uma referência vigente."""
+        with self._ro_conn() as conn:
+            return {
+                name: bool(current)
+                for name, current in conn.execute(
+                    "SELECT snapshot, MAX(ts) >= ? FROM events "
+                    "WHERE snapshot IS NOT NULL GROUP BY snapshot", (cutoff_ts,),
+                )
+            }
+
     def close(self) -> None:
-        """Encerramento: aplica e trunca o WAL; o SQLite remove os sidecars ao fechar."""
-        self._checkpoint_wal()
+        """Aplica e trunca o WAL antes de fechar a conexão."""
+        with self._lock:
+            conn = self._connection
+            if conn is None:
+                return
+            try:
+                self._check_db_location()
+                self._truncate_wal(conn)
+                self._check_db_location()
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+            except sqlite3.Error as exc:
+                log.warning("wal_checkpoint_failed", error=type(exc).__name__)
+            finally:
+                self._connection = None
+                conn.close()
 
     def _checkpoint_wal(self) -> None:
         """Aplica o WAL ao banco e o trunca: linhas apagadas não ficam no events.db-wal."""
         with self._conn() as conn:
-            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            self._truncate_wal(conn)
+
+    @staticmethod
+    def _truncate_wal(conn: sqlite3.Connection) -> None:
+        busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if busy:
             log.warning("wal_checkpoint_incomplete")
 
@@ -295,30 +413,68 @@ class EventStore:
             params.append(until_ts)
         return " WHERE " + " AND ".join(clauses), params
 
-    def _init_db(self) -> None:
-        with self._conn() as conn:
+    def _open_db(self) -> sqlite3.Connection:
+        conn = None
+        try:
+            with _OPEN_LOCK:
+                self._check_db_location()
+                before = _open_fd_identities()
+                conn = sqlite3.connect(
+                    _sqlite_uri(self._path, "rw"), uri=True, timeout=10, check_same_thread=False,
+                )
+                # Não deixe o fechamento remover sidecars por um caminho que pode ter mudado.
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                after = _open_fd_identities()
+            expected = (self._db_stat.st_dev, self._db_stat.st_ino)
+            if before is not None and after is not None and not any(
+                identity == expected and before.get(fd) != identity
+                for fd, identity in after.items()
+            ):
+                raise sqlite3.OperationalError("banco de evidências redirecionado ou substituído")
+            self._check_db_location()
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(_SCHEMA)
+            self._check_db_location()
+        except BaseException:
+            if conn is not None:
+                conn.close()
+            raise
         log.info("event_store_ready", path=str(self._path))
+        return conn
+
+    def _check_db_location(self) -> None:
+        try:
+            parent = self._path.parent
+            if not os.path.samestat(private_directory_stat(parent), self._parent_stat):
+                raise sqlite3.OperationalError("pasta do banco de evidências substituída")
+            db_stat = self._path.stat(follow_symlinks=False)
+            _check_db_file(db_stat)
+            if not os.path.samestat(db_stat, self._db_stat):
+                raise sqlite3.OperationalError("banco de evidências redirecionado ou substituído")
+            self._check_existing_files()
+        except (OSError, RuntimeError) as exc:
+            raise sqlite3.OperationalError("caminho do banco de evidências inválido") from exc
 
     @contextmanager
     def _conn(self) -> Generator[sqlite3.Connection, None, None]:
         with self._lock:
-            conn = sqlite3.connect(str(self._path), timeout=10)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
+            self._check_db_location()
+            conn = self._connection
+            if conn is None:
+                raise sqlite3.ProgrammingError("banco de evidências fechado")
             try:
                 yield conn
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
-            finally:
-                conn.close()
 
     @contextmanager
     def _ro_conn(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True, timeout=5)
-        try:
-            yield conn
-        finally:
-            conn.close()
+        with self._conn() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            try:
+                yield conn
+            finally:
+                conn.execute("PRAGMA query_only=OFF")

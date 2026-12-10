@@ -200,6 +200,68 @@ class TestSnapshotPath:
         assert (tmp_path / "snapshots" / name).exists()
         assert cv2 is not None
 
+    @pytest.mark.parametrize(
+        ("original_shape", "saved_shape"),
+        [((900, 1200), (480, 640)), ((1200, 900), (640, 480)), ((240, 320), (240, 320))],
+    )
+    def test_snapshot_compacto_preserva_proporcao_e_frame(
+        self, tmp_path, monkeypatch, original_shape, saved_shape,
+    ):
+        cv2 = pytest.importorskip("cv2")
+        np = pytest.importorskip("numpy")
+        from munck_safety.alarm import AlarmManager
+
+        monkeypatch.setattr(AlarmManager, "_init_sound", lambda _: "beep")
+        mgr = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+        frame = np.random.default_rng(42).integers(0, 256, (*original_shape, 3), dtype=np.uint8)
+        original = frame.copy()
+        event = SafetyEvent(
+            kind=EventKind.INTRUSION_START, severity=Severity.CRITICAL,
+            camera_id="cam_a", track_id=1, zone_id="z1", message="m", frame=frame,
+        )
+
+        name = mgr._save_snapshot(event)
+
+        assert name is not None
+        path = tmp_path / "snapshots" / name
+        assert cv2.imread(str(path)).shape[:2] == saved_shape
+        np.testing.assert_array_equal(frame, original)
+        ok, default_jpeg = cv2.imencode(".jpg", original)
+        assert ok
+        assert path.stat().st_size < default_jpeg.nbytes * 0.5
+
+    @pytest.mark.parametrize("failure", ["encode", "write"])
+    def test_snapshot_com_falha_nao_impede_registro_do_alerta(self, tmp_path, monkeypatch, failure):
+        cv2 = pytest.importorskip("cv2")
+        np = pytest.importorskip("numpy")
+        from munck_safety.alarm import AlarmManager
+        from munck_safety.dashboard import EventStore
+
+        monkeypatch.setattr(AlarmManager, "_init_sound", lambda _: "beep")
+        monkeypatch.setattr(AlarmManager, "_play_alarm", lambda _: None)
+        store = EventStore(str(tmp_path / "events.db"))
+        mgr = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+        if failure == "encode":
+            monkeypatch.setattr(cv2, "imencode", lambda *_: (False, None))
+        else:
+            def deny_write(*_):
+                raise PermissionError("snapshot bloqueado")
+
+            monkeypatch.setattr(mgr, "_write_snapshot", deny_write)
+        event = SafetyEvent(
+            kind=EventKind.INTRUSION_START, severity=Severity.CRITICAL,
+            camera_id="cam_a", track_id=1, zone_id="z1", message="m",
+            frame=np.zeros((4, 4, 3), dtype=np.uint8),
+        )
+
+        event_id = mgr.handle(event)
+
+        item, = store.query()["items"]
+        assert item["id"] == event_id
+        assert item["kind"] == EventKind.INTRUSION_START.value
+        assert item["snapshot"] is None
+        assert not list((tmp_path / "snapshots").iterdir())
+
 
 def test_camera_config_import_ok():
     assert CameraConfig(camera_id="c", source="0").camera_id == "c"

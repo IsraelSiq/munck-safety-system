@@ -6,9 +6,13 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import time
-from pathlib import Path
+from contextlib import closing, contextmanager
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -25,6 +29,7 @@ from munck_safety.config import (
 )
 from munck_safety.dashboard import DashboardServer, EventStore
 from munck_safety.dashboard.server import _HTML
+from munck_safety.dashboard.store import _open_fd_identities, _sqlite_uri
 from munck_safety.models import EventKind, SafetyEvent, Severity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -413,6 +418,190 @@ def test_s6_lote_expirado_removido_e_atual_preservado(tmp_path, quiet_alarm):
     assert purged["snapshots"] == 2 and purged["jsonl_records"] == 1
 
 
+def test_retention_uses_one_cutoff_and_keeps_the_boundary(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.app as app
+
+    retention_days = 7
+    now = 2_000_000_000.0
+    cutoff = now - retention_days * 86400
+    clock = Mock(side_effect=[now, now + 1])
+    monkeypatch.setattr(app, "time", SimpleNamespace(time=clock))
+    store = EventStore(str(tmp_path / "events.db"), retention_days=retention_days)
+    monkeypatch.setattr(store, "_cutoff", lambda: cutoff + 1)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    snapshots = tmp_path / "snapshots"
+    for camera_id, ts in [("old", cutoff - 0.5), ("boundary", cutoff), ("fresh", cutoff + 1)]:
+        alarm.handle(_event(camera_id=camera_id, timestamp=ts))
+        snap, = snapshots.glob(f"*_{camera_id}_INTRUSION_START.jpg")
+        _backdate(snap, ts)
+
+    checkpoint = store._checkpoint_wal
+
+    def checkpoint_after_cutoff():
+        clock.assert_called_once_with()
+        checkpoint()
+
+    monkeypatch.setattr(store, "_checkpoint_wal", checkpoint_after_cutoff)
+    app._purge_expired(store, alarm, retention_days)
+
+    clock.assert_called_once_with()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT camera_id FROM events ORDER BY ts").fetchall() == [
+            ("boundary",), ("fresh",),
+        ]
+    rows = (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(row)["camera_id"] for row in rows] == ["boundary", "fresh"]
+    assert not list(snapshots.glob("*_old_*.jpg"))
+    assert list(snapshots.glob("*_boundary_*.jpg"))
+    assert list(snapshots.glob("*_fresh_*.jpg"))
+
+
+def test_runtime_jsonl_and_sqlite_use_the_same_event_timestamp(tmp_path, quiet_alarm):
+    store = EventStore(str(tmp_path / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    ts = 1_700_000_000.125
+
+    alarm.handle(_event(timestamp=ts))
+
+    record = json.loads((tmp_path / "events.jsonl").read_text(encoding="utf-8"))
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT ts, ts_iso FROM events").fetchone() == (
+            ts, record["ts"],
+        )
+    assert record["ts"] == "2023-11-14T22:13:20.125000+00:00"
+
+
+@pytest.mark.parametrize("timestamp", [None, float("nan"), float("inf")])
+def test_runtime_jsonl_falls_back_for_invalid_timestamp(tmp_path, quiet_alarm, timestamp):
+    from datetime import datetime
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    before = time.time()
+    alarm.handle(_event(timestamp=timestamp))
+    record = json.loads((tmp_path / "events.jsonl").read_text(encoding="utf-8"))
+    assert before - 1e-6 <= datetime.fromisoformat(record["ts"]).timestamp() <= time.time()
+
+
+def test_jsonl_purge_does_not_replace_when_nothing_expired(tmp_path, quiet_alarm, monkeypatch):
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    alarm.handle(_event(timestamp=3600))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+    replace = Mock()
+    monkeypatch.setattr(os, "replace", replace)
+
+    alarm.purge_older_than(3600)
+
+    replace.assert_not_called()
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".events.jsonl.*"))
+
+
+def test_jsonl_purge_streams_and_preserves_original_on_failure(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.alarm.manager as manager
+
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    alarm.handle(_event(timestamp=3600, message="x" * 16384))
+    alarm.handle(_event(timestamp=0))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+    parse_ts = manager._record_ts
+
+    def fail_on_second_line(line):
+        ts = parse_ts(line)
+        if ts == 0:
+            temp, = tmp_path.glob(".events.jsonl.*")
+            assert temp.stat().st_size > 0
+            raise OSError("falha durante a limpeza")
+        return ts
+
+    monkeypatch.setattr(manager, "_record_ts", fail_on_second_line)
+    with capture_logs() as logs:
+        alarm.purge_older_than(3600)
+
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".events.jsonl.*"))
+    assert any(e["event"] == "event_log_purge_failed" for e in logs)
+
+
+@pytest.mark.parametrize("nofollow", [True, False])
+def test_jsonl_append_rejects_replaced_symlink(tmp_path, quiet_alarm, monkeypatch, nofollow):
+    import munck_safety.alarm.manager as manager
+
+    flag = getattr(os, "O_NOFOLLOW", 0) if nofollow else 0
+    if nofollow and not flag:
+        pytest.skip("O_NOFOLLOW indisponível")
+    monkeypatch.setattr(manager, "_LOG_NOFOLLOW", flag)
+    artifacts = tmp_path / "artifacts"
+    store = EventStore(str(artifacts / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)), store)
+    alarm.handle(_event())
+    path = artifacts / "events.jsonl"
+    outside = tmp_path / "outside.jsonl"
+    outside.write_bytes(b"unchanged\n")
+    path.unlink()
+    path.symlink_to(outside)
+
+    with capture_logs() as logs:
+        assert alarm.handle(_event()) is not None
+
+    assert outside.read_bytes() == b"unchanged\n"
+    assert any(e["event"] == "event_log_error" for e in logs)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "jpg", "jsonl"])
+def test_retention_isolates_backend_failures(tmp_path, quiet_alarm, monkeypatch, backend):
+    import sqlite3
+
+    from munck_safety.app import _purge_expired
+
+    store = EventStore(str(tmp_path / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)), store)
+    alarm.handle(_event(camera_id="old", timestamp=0))
+    old, = (tmp_path / "snapshots").iterdir()
+    _backdate(old, 0)
+    alarm.handle(_event(camera_id="fresh"))
+    path = tmp_path / "events.jsonl"
+    original = path.read_bytes()
+
+    if backend == "sqlite":
+        monkeypatch.setattr(store, "purge_old", Mock(side_effect=sqlite3.OperationalError))
+        warning = "event_purge_failed"
+    elif backend == "jpg":
+        unlink = os.unlink
+
+        def deny_snapshot(name, **kwargs):
+            if Path(name).name == old.name:
+                raise PermissionError("snapshot bloqueado")
+            unlink(name, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", deny_snapshot)
+        warning = "snapshot_purge_failed"
+    else:
+        def deny_replacement(source, destination, **_):
+            assert (tmp_path / source).parent == tmp_path
+            assert (tmp_path / source).read_bytes() == original.splitlines(keepends=True)[1]
+            assert tmp_path / destination == path
+            raise PermissionError("log bloqueado")
+
+        monkeypatch.setattr(os, "replace", deny_replacement)
+        warning = "event_log_purge_failed"
+
+    with capture_logs() as logs:
+        _purge_expired(store, alarm, retention_days=7)
+
+    assert any(e["event"] == warning for e in logs)
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE ts = 0").fetchone() == (
+            int(backend in ("sqlite", "jpg")),
+        )
+    assert old.exists() == (backend == "jpg")
+    assert path.read_bytes() == (
+        original if backend == "jsonl" else original.splitlines(keepends=True)[1]
+    )
+    assert not list(tmp_path.glob(".events.jsonl.*"))
+
+
 def test_s6_falha_de_descarte_e_registrada_sem_dados(tmp_path, quiet_alarm, monkeypatch):
     artifacts = tmp_path / "artifacts"
     alarm = AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
@@ -470,13 +659,318 @@ def test_s2_s6_snapshot_legado_na_raiz_e_migrado(dashboard, quiet_alarm):
     resp, body = _request(cfg, f"/snapshots/{name}")
     assert resp.status == 200 and body == b"\xff\xd8\xfflegado"
     alarm.purge_older_than(time.time() - 7 * 86400)
-    assert not (artifacts / "snapshots" / name).exists()
+    assert (artifacts / "snapshots" / name).exists()
+
+
+def test_snapshot_retention_prefers_sqlite_and_preserves_shared_live_references(dashboard):
+    from munck_safety.app import _purge_expired
+
+    _, cfg, store, alarm, artifacts = dashboard
+    now = time.time()
+    old = now - 10 * 86400
+    alive = "snapshot_linked_alive.jpg"
+    expired = "snapshot_linked_expired.jpg"
+    shared = "snapshot_linked_shared.jpg"
+    orphan = "snapshot_old_orphan.jpg"
+    new_orphan = "snapshot_new_orphan.jpg"
+    snaps = artifacts / "snapshots"
+    for name, mtime in [(alive, old), (expired, now), (shared, old),
+                        (orphan, old), (new_orphan, now)]:
+        (snaps / name).write_bytes(b"\xff\xd8\xff")
+        _backdate(snaps / name, mtime)
+    for name, ts in [(alive, now), (expired, old), (shared, now), (shared, old)]:
+        store.save(_event(timestamp=ts), snapshot_path=name)
+
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert {p.name for p in snaps.iterdir()} == {alive, shared, new_orphan}
+    assert _request(cfg, f"/snapshots/{alive}")[0].status == 200
+    assert _request(cfg, f"/snapshots/{shared}")[0].status == 200
+    assert _request(cfg, f"/snapshots/{expired}")[0].status == 404
+
+
+@pytest.mark.parametrize("dir_fd_ok", [True, False])
+@pytest.mark.parametrize("redirect", ["artifacts", "snapshots"])
+def test_evidence_operations_refuse_redirected_roots(
+    tmp_path, quiet_alarm, monkeypatch, dir_fd_ok, redirect,
+):
+    import munck_safety.alarm.manager as manager
+    from munck_safety.app import _purge_expired
+
+    if dir_fd_ok and not manager._DIR_FD_OK:
+        pytest.skip("dir_fd indisponível")
+    monkeypatch.setattr(manager, "_DIR_FD_OK", dir_fd_ok)
+    root = tmp_path / "artifacts"
+    outside = tmp_path / "outside"
+    moved = tmp_path / "original"
+    root_store = EventStore(str(root / "events.db"))
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(root)), root_store)
+    outside_store = EventStore(str(outside / "events.db"))
+    other_alarm = AlarmManager(AlarmConfig(artifacts_dir=str(outside)), outside_store)
+    other_alarm.handle(_event(timestamp=3600))
+    outside_snap, = (outside / "snapshots").glob("*.jpg")
+    _backdate(outside_snap, 3600)
+    outside_legacy = outside / "snapshot_outside_legacy.jpg"
+    outside_legacy.write_bytes(b"\xff\xd8\xfflegacy")
+    root_legacy = root / outside_legacy.name
+    root_legacy.write_bytes(b"\xff\xd8\xffroot")
+    outside_log = (outside / "events.jsonl").read_bytes()
+    outside_db_files = {
+        outside / name: (outside / name).read_bytes()
+        for name in ("events.db", "events.db-wal", "events.db-shm")
+    }
+    replaced = root if redirect == "artifacts" else root / "snapshots"
+    destination = outside if redirect == "artifacts" else outside / "snapshots"
+    replaced.rename(moved)
+    replaced.symlink_to(destination, target_is_directory=True)
+
+    _purge_expired(root_store, alarm, retention_days=7)
+    alarm._adopt_legacy_snapshots()
+    result = alarm.handle(_event())
+    root_store.close()
+
+    assert set((outside / "snapshots").iterdir()) == {outside_snap}
+    assert outside_legacy.read_bytes() == b"\xff\xd8\xfflegacy"
+    assert (outside / "events.jsonl").read_bytes() == outside_log
+    for path, before in outside_db_files.items():
+        assert path.read_bytes() == before
+    with outside_store._ro_conn() as conn:
+        assert conn.execute("SELECT ts FROM events").fetchall() == [(3600.0,)]
+    if redirect == "artifacts":
+        assert result is None
+        assert (moved / root_legacy.name).read_bytes() == b"\xff\xd8\xffroot"
+        assert not (moved / "events.jsonl").exists()
+    else:
+        assert result is not None
+        assert root_legacy.read_bytes() == b"\xff\xd8\xffroot"
+        assert (root / "events.jsonl").exists()
+
+
+@pytest.mark.parametrize("dir_fd_ok", [True, False])
+def test_snapshot_replaced_after_stat_is_not_deleted(tmp_path, quiet_alarm, monkeypatch, dir_fd_ok):
+    import munck_safety.alarm.manager as manager
+
+    if dir_fd_ok and not manager._DIR_FD_OK:
+        pytest.skip("dir_fd indisponível")
+    monkeypatch.setattr(manager, "_DIR_FD_OK", dir_fd_ok)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    snapshots = tmp_path / "snapshots"
+    candidate = snapshots / "snapshot_candidate.jpg"
+    candidate.write_bytes(b"\xff\xd8\xffold")
+    _backdate(candidate, 3600)
+    incoming = tmp_path / "incoming.jpg"
+    incoming.write_bytes(b"\xff\xd8\xffreplacement")
+    rename = os.rename
+
+    def replace_after_stat(source, destination, **kwargs):
+        if Path(source).name == candidate.name:
+            rename(incoming, candidate)
+        return rename(source, destination, **kwargs)
+
+    monkeypatch.setattr(os, "rename", replace_after_stat)
+    alarm.purge_older_than(7200)
+
+    assert not incoming.exists()
+    assert candidate.read_bytes() == b"\xff\xd8\xffreplacement"
+    assert list(snapshots.iterdir()) == [candidate]
+
+
+def test_sqlite_initial_open_rejects_transient_root_swap(tmp_path, monkeypatch):
+    import sqlite3
+
+    if _open_fd_identities() is None:
+        pytest.skip("enumeração de descritores indisponível")
+    evidence = tmp_path / "evidence"
+    outside = tmp_path / "outside"
+    parked = tmp_path / "parked"
+    foreign_db = outside / "events.db"
+    with closing(EventStore(str(foreign_db))) as foreign:
+        foreign.save(_event(camera_id="foreign", timestamp=2))
+    original = foreign_db.read_bytes()
+    connect = sqlite3.connect
+
+    def connect_during_swap(*args, **kwargs):
+        evidence.rename(parked)
+        try:
+            outside.rename(evidence)
+            try:
+                return connect(*args, **kwargs)
+            finally:
+                evidence.rename(outside)
+        finally:
+            parked.rename(evidence)
+
+    raced_connect = Mock(side_effect=connect_during_swap)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", raced_connect)
+        with pytest.raises(sqlite3.OperationalError, match="redirecionado ou substituído"):
+            EventStore(str(evidence / "events.db"))
+    raced_connect.assert_called_once()
+
+    assert set(outside.iterdir()) == {foreign_db}
+    assert foreign_db.read_bytes() == original
+    with closing(connect(f"{foreign_db.as_uri()}?immutable=1", uri=True)) as conn:
+        assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
+
+
+def test_sqlite_purge_does_not_reopen_database_during_transient_root_swap(tmp_path, monkeypatch):
+    import sqlite3
+
+    evidence = tmp_path / "evidence"
+    outside = tmp_path / "outside"
+    parked = tmp_path / "parked"
+    store = EventStore(str(evidence / "events.db"))
+    foreign = EventStore(str(outside / "events.db"))
+    store.save(_event(camera_id="original", timestamp=1))
+    foreign.save(_event(camera_id="foreign", timestamp=2))
+    foreign.close()
+    connect = sqlite3.connect
+
+    def connect_during_swap(*args, **kwargs):
+        evidence.rename(parked)
+        try:
+            outside.rename(evidence)
+            try:
+                return connect(*args, **kwargs)
+            finally:
+                evidence.rename(outside)
+        finally:
+            parked.rename(evidence)
+
+    raced_connect = Mock(side_effect=connect_during_swap)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", raced_connect)
+        assert store.purge_old(10) == 1
+        with store._ro_conn() as conn:
+            assert conn.execute("SELECT camera_id FROM events").fetchall() == []
+        store.close()
+        raced_connect.assert_not_called()
+
+    restored_foreign = EventStore(str(outside / "events.db"))
+    try:
+        with restored_foreign._ro_conn() as conn:
+            assert conn.execute("SELECT camera_id FROM events").fetchall() == [("foreign",)]
+    finally:
+        restored_foreign.close()
+
+
+def test_expired_linked_snapshot_with_failed_unlink_is_retried(dashboard, monkeypatch):
+    from munck_safety.app import _purge_expired
+
+    _, cfg, store, alarm, artifacts = dashboard
+    now = time.time()
+    old = now - 8 * 86400
+    alarm.handle(_event(camera_id="expired_snapshot", timestamp=old))
+    store.save(_event(camera_id="expired_no_snapshot", timestamp=old))
+    candidate, = (artifacts / "snapshots").glob("*.jpg")
+    _backdate(candidate, now + 86400)
+    unlink = os.unlink
+    failed = False
+
+    def fail_once(path, **kwargs):
+        nonlocal failed
+        if Path(path).name == candidate.name and not failed:
+            failed = True
+            raise PermissionError("snapshot bloqueado")
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", fail_once)
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert failed and candidate.is_file()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT camera_id, snapshot FROM events").fetchall() == [
+            ("expired_snapshot", candidate.name),
+        ]
+    assert store.query()["total"] == 0
+    assert "expired_snapshot" not in store.export_csv()
+    assert _request(cfg, f"/snapshots/{candidate.name}")[0].status == 404
+    assert not (artifacts / "events.jsonl").read_bytes()
+
+    _purge_expired(store, alarm, retention_days=7)
+
+    assert not candidate.exists()
+    with store._ro_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("fail_delete", [False, True])
+def test_pending_snapshot_table_handles_duplicates_and_cleans_up(tmp_path, fail_delete):
+    import sqlite3
+
+    pending = "snapshot_pending.jpg"
+    stale = "snapshot_stale.jpg"
+    with closing(EventStore(str(tmp_path / "events.db"))) as store:
+        store.save(_event(timestamp=1), snapshot_path=pending)
+        store.save(_event(timestamp=2), snapshot_path=stale)
+        with store._conn() as conn:
+            conn.execute("CREATE TEMP TABLE pending_snapshots (name PRIMARY KEY)")
+            conn.execute("INSERT INTO pending_snapshots VALUES (?)", (stale,))
+            if fail_delete:
+                conn.execute(
+                    "CREATE TRIGGER deny_delete BEFORE DELETE ON events "
+                    "BEGIN SELECT RAISE(ABORT, 'delete blocked'); END"
+                )
+
+        if fail_delete:
+            with pytest.raises(sqlite3.IntegrityError, match="delete blocked"):
+                store.purge_old(10, pending_snapshots=[pending, pending])
+        else:
+            assert store.purge_old(10, pending_snapshots=[pending, pending]) == 1
+
+        with store._ro_conn() as conn:
+            assert conn.execute(
+                "SELECT name FROM sqlite_temp_master WHERE name = 'pending_snapshots'"
+            ).fetchone() is None
+            expected = [(pending,), (stale,)] if fail_delete else [(pending,)]
+            assert conn.execute("SELECT snapshot FROM events ORDER BY ts").fetchall() == expected
+
+
+def test_snapshot_purge_with_zero_direntry_identity(tmp_path, quiet_alarm, monkeypatch):
+    import munck_safety.alarm.manager as manager
+
+    monkeypatch.setattr(manager, "_DIR_FD_OK", False)
+    alarm = AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path)))
+    candidate = tmp_path / "snapshots" / "snapshot_expired.jpg"
+    candidate.write_bytes(b"\xff\xd8\xff")
+    _backdate(candidate, 3600)
+    info = candidate.stat()
+    windows_stat = SimpleNamespace(
+        st_dev=0, st_ino=0, st_mode=info.st_mode, st_size=info.st_size,
+        st_mtime=info.st_mtime, st_mtime_ns=info.st_mtime_ns,
+    )
+
+    @contextmanager
+    def scandir(path):
+        assert path == candidate.parent
+        yield [SimpleNamespace(name=candidate.name, stat=Mock(return_value=windows_stat))]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    alarm.purge_older_than(7200)
+
+    assert not candidate.exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        (PurePosixPath("/evidence/events.db"), "file:///evidence/events.db"),
+        (PureWindowsPath(r"C:\evidence\events.db"), "file:///C:/evidence/events.db"),
+        (PurePosixPath("/evidence/old #?.db"), "file:///evidence/old%20%23%3F.db"),
+        (PureWindowsPath(r"\\server\share\events.db"), "file:////server/share/events.db"),
+        (PureWindowsPath(r"\\server\share\old #.db"), "file:////server/share/old%20%23.db"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["rw", "ro"])
+def test_sqlite_uri_keeps_authority_empty_and_escapes_path(path, uri, mode):
+    assert _sqlite_uri(path, mode) == f"{uri}?mode={mode}"
 
 
 def test_s2_s6_migracao_nao_sobrescreve_nem_quebra_partida(tmp_path, quiet_alarm, monkeypatch):
     artifacts = tmp_path / "artifacts"
     name = "snapshot_20260101T000000000000_cam_a_INTRUSION_START.jpg"
-    (artifacts / "snapshots").mkdir(parents=True)
+    artifacts.mkdir(mode=0o700)
+    (artifacts / "snapshots").mkdir(mode=0o700)
     (artifacts / "snapshots" / name).write_bytes(b"\xff\xd8\xffatual")
     (artifacts / name).write_bytes(b"\xff\xd8\xfflegado")
 
@@ -532,7 +1026,7 @@ def test_s2_s6_raiz_de_snapshots_redirecionada_e_recusada(tmp_path, quiet_alarm)
     artifacts = tmp_path / "artifacts"
     outside = tmp_path / "outside"
     outside.mkdir()
-    artifacts.mkdir()
+    artifacts.mkdir(mode=0o700)
     (artifacts / "snapshots").symlink_to(outside, target_is_directory=True)
     with pytest.raises(RuntimeError, match="redirecionada"):
         AlarmManager(AlarmConfig(artifacts_dir=str(artifacts)))
@@ -585,6 +1079,8 @@ def test_s6_wal_bloqueado_por_leitor_e_limpo_no_ciclo_seguinte(tmp_path):
     assert not wal.exists() or b"MARCADOR_VENCIDO" not in wal.read_bytes()
     reader.close()
     store.close()
+    assert not wal.exists()
+    assert not Path(f"{db}-shm").exists()
     assert b"MARCADOR_VENCIDO" not in db.read_bytes()
 
 
@@ -595,6 +1091,172 @@ def test_s6_pastas_e_banco_privados(tmp_path, quiet_alarm):
     assert (artifacts.stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "snapshots").stat().st_mode & 0o777) == 0o700
     assert ((artifacts / "events.db").stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("mode", [0o775, 0o770, 0o777])
+def test_s6_startup_refuses_existing_nonprivate_root_before_sql(tmp_path, monkeypatch, mode):
+    import munck_safety.app as app
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    root.chmod(mode)
+    opened = Mock()
+    monkeypatch.setattr(app, "configure_logging", lambda _: None)
+    monkeypatch.setattr(app, "EventStore", opened)
+    with pytest.raises(RuntimeError, match="0700"):
+        app.main(["--config", "config/poc-single-camera.json", "--evidence-dir", str(root)])
+    opened.assert_not_called()
+    assert stat.S_IMODE(root.stat().st_mode) == mode
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_startup_tightens_readable_evidence_directories(tmp_path):
+    from munck_safety.alarm import prepare_evidence_dir
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    root.chmod(0o755)
+    snapshots = root / "snapshots"
+    snapshots.mkdir()
+    snapshots.chmod(0o750)
+    db_root = tmp_path / "database"
+    db_root.mkdir()
+    db_root.chmod(0o755)
+
+    assert prepare_evidence_dir(str(root)) == (root, snapshots)
+    with closing(EventStore(str(db_root / "events.db"))) as store:
+        assert store.save(_event()) > 0
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (root, snapshots, db_root)] == [
+        0o700, 0o700, 0o700,
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_startup_accepts_inherited_setgid_without_group_access(tmp_path):
+    from munck_safety._evidence import private_directory_stat
+    from munck_safety.alarm import prepare_evidence_dir
+
+    parent = tmp_path / "setgid"
+    parent.mkdir()
+    parent.chmod(0o2755)
+    root = parent / "evidence"
+    root.mkdir(mode=0o700)
+    if stat.S_IMODE(root.stat().st_mode) != 0o2700:
+        pytest.skip("sistema de arquivos não herdou setgid")
+    assert stat.S_IMODE(private_directory_stat(root).st_mode) == 0o2700
+    for path in prepare_evidence_dir(str(root)) + prepare_evidence_dir(str(parent / "new")):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_refuses_nonprivate_snapshot_and_separate_sqlite_directories(tmp_path):
+    import sqlite3
+
+    from munck_safety.alarm import prepare_evidence_dir
+
+    root = tmp_path / "evidence"
+    root.mkdir(mode=0o700)
+    snapshots = root / "snapshots"
+    snapshots.mkdir()
+    snapshots.chmod(0o770)
+    db_root = tmp_path / "database"
+    db_root.mkdir()
+    db_root.chmod(0o775)
+
+    with pytest.raises(RuntimeError, match="0700"):
+        prepare_evidence_dir(str(root))
+    with pytest.raises(sqlite3.OperationalError, match="0700"):
+        EventStore(str(db_root / "events.db"))
+    assert stat.S_IMODE(snapshots.stat().st_mode) == 0o770
+    assert stat.S_IMODE(db_root.stat().st_mode) == 0o775
+    assert list(db_root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("part", ["evidence", "ancestor"])
+def test_s6_sqlite_refuses_foreign_directory_owner(tmp_path, monkeypatch, part):
+    import sqlite3
+
+    ancestor = tmp_path / "ancestor"
+    root = ancestor / "evidence"
+    root.mkdir(parents=True, mode=0o700)
+    foreign = root if part == "evidence" else ancestor
+    real_stat = Path.stat
+
+    def other_owner(path, **kwargs):
+        info = real_stat(path, **kwargs)
+        if path != foreign:
+            return info
+        fields = list(info)
+        fields[4] = os.geteuid() + 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", other_owner)
+    with pytest.raises(sqlite3.OperationalError, match="0700|ancestral"):
+        EventStore(str(root / "events.db"))
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("mode", [0o777, 0o1777])
+def test_s6_sqlite_ancestor_must_prevent_replacing_private_root(tmp_path, mode):
+    import sqlite3
+
+    ancestor = tmp_path / "shared"
+    ancestor.mkdir()
+    ancestor.chmod(mode)
+    root = ancestor / "evidence"
+    root.mkdir(mode=0o700)
+    db = root / "events.db"
+
+    if mode & stat.S_ISVTX:
+        with closing(EventStore(str(db))) as store:
+            assert store.save(_event()) > 0
+        assert set(root.iterdir()) == {db}
+    else:
+        with pytest.raises(sqlite3.OperationalError, match="ancestral"):
+            EventStore(str(db))
+        assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_s6_sqlite_rejects_preexisting_linked_files(tmp_path, suffix):
+    import sqlite3
+
+    target = tmp_path / "outside"
+    target.write_bytes(b"unchanged")
+    root = tmp_path / "evidence"
+    root.mkdir(mode=0o700)
+    planted = root / f"events.db{suffix}"
+    os.link(target, planted)
+    with pytest.raises(sqlite3.OperationalError, match="inseguro"):
+        EventStore(str(root / "events.db"))
+    assert set(root.iterdir()) == {planted}
+    assert target.read_bytes() == b"unchanged"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permissões POSIX")
+def test_s6_runtime_refuses_evidence_after_permissions_change(tmp_path, quiet_alarm):
+    import sqlite3
+
+    root = tmp_path / "evidence"
+    with closing(EventStore(str(root / "events.db"))) as store:
+        alarm = AlarmManager(AlarmConfig(artifacts_dir=str(root)), store)
+        alarm.handle(_event(camera_id="before"))
+        paths = {path: path.read_bytes() for path in root.iterdir() if path.is_file()}
+        root.chmod(0o755)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                store.purge_old(time.time())
+            with pytest.raises(sqlite3.OperationalError):
+                store.query()
+            assert alarm.handle(_event(camera_id="after")) is None
+            assert {path: path.read_bytes() for path in paths} == paths
+        finally:
+            root.chmod(0o700)
 
 
 def test_s6_leituras_ignoram_eventos_vencidos_antes_do_purge(tmp_path):
@@ -703,14 +1365,16 @@ def test_s6_purge_sem_dir_fd_recusa_juncao_e_tolera_erro_de_acesso(tmp_path, qui
 
 
 def test_s6_pasta_de_evidencias_com_ponto_ponto_e_aceita(tmp_path, quiet_alarm):
-    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a").mkdir(mode=0o700)
+    (tmp_path / "a" / "b").mkdir()
     AlarmManager(AlarmConfig(artifacts_dir=str(tmp_path / "a" / "b" / "..")))
     assert ((tmp_path / "a" / "snapshots").stat().st_mode & 0o777) == 0o700
 
 
 def test_s6_pasta_canonica_segue_ponto_ponto_depois_de_link(tmp_path):
     from munck_safety.alarm import prepare_evidence_dir
-    (tmp_path / "x" / "y").mkdir(parents=True)
+    (tmp_path / "x").mkdir(mode=0o700)
+    (tmp_path / "x" / "y").mkdir()
     (tmp_path / "l").symlink_to(tmp_path / "x" / "y", target_is_directory=True)
     artifacts, snapshots = prepare_evidence_dir(str(tmp_path / "l" / ".."))
     assert artifacts == (tmp_path / "x").resolve()
