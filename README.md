@@ -289,12 +289,13 @@ Os vídeos completos do benchmark e as métricas finais ainda não foram publica
 ## 🗺️ Roadmap até a versão final
 
 A **apresentação** usa a demo local de 4 câmeras aprovada no ensaio do QA.
-As demais fases da **versão final** continuam planejadas:
+As fases 1, 3 e 4 já estão em `main`; as demais fases da **versão final**
+continuam planejadas:
 
 1. **Fechar a demo de 4 câmeras:** concluído para a apresentação nominal da POC local de demonstração.
 2. **Provar os alertas (benchmark):** rodar o [benchmark sintético](docs/BENCHMARK.md) na cena Blender para medir pessoas perdidas e tempo até o alarme.
-3. **Áreas de intrusão configuráveis:** permitir desenhar e editar os polígonos das zonas diretamente no dashboard.
-4. **Logs e print leve no alerta:** consolidar retenção e limpeza de logs/evidências e gerar um print leve de registro no momento do alerta.
+3. **Áreas de intrusão configuráveis:** concluído em `main`. O dashboard edita os polígonos N1/N2 por câmera com opt-in (`dashboard.zone_editor_enabled`), operação pausada e auditoria `ZONE_CALIBRATION`; veja [Editar zonas N1/N2 no dashboard](#editar-zonas-n1n2-no-dashboard).
+4. **Logs e print leve no alerta:** concluído em `main`. A retenção usa um único corte por ciclo para SQLite, JSONL e JPGs, e o snapshot do alerta sai em JPEG compacto (até 640 px no lado maior, qualidade 70).
 5. **EPI com YOLO (em paralelo):** integrar modelo YOLO treinado para capacete e colete (frente já iniciada em paralelo).
 6. **Câmera IP na lança — Piloto A (após a apresentação):** 5ª câmera na ponta da lança olhando para baixo, simulada no Blender, com zona móvel ao redor da carga; raio ainda a definir com a segurança do trabalho.
 7. **Ensaio final e documentação:** validação ponta a ponta da versão final e atualização da documentação.

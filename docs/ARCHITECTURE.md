@@ -125,13 +125,34 @@ um endpoint de saúde do dashboard.
 somente em `INTRUSION_START` e `ATTENTION_START`. Tenta salvar snapshots
 para `INTRUSION_START` e `MODEL_UNAVAILABLE` se `save_snapshots` estiver
 habilitado e houver frame; o app não fornece frame para `MODEL_UNAVAILABLE`.
-O SQLite é inicializado mesmo com dashboard desabilitado. O app valida a pasta
-de evidências e `snapshots/` antes de gravar, aplica permissão 0700 e recusa
-redirecionamentos nessas pastas. Na partida, tenta migrar JPGs legados da raiz
-para `snapshots/`. Se a gravação do JPG falhar, o evento não recebe referência
-ao arquivo. A retenção descarta registros antigos do SQLite, linhas do JSONL
-e JPGs elegíveis na partida e a cada hora. As consultas do dashboard também
-filtram eventos vencidos independentemente do descarte físico.
+O snapshot é um JPG compacto de registro: qualidade 70 e no máximo 640 px no
+lado maior, reduzido com `INTER_AREA` e nunca ampliado. A redução usa uma
+cópia; o frame da detecção não muda. Na partida, o app tenta migrar JPGs
+legados da raiz para `snapshots/`. Se a gravação do JPG falhar, o evento não
+recebe referência ao arquivo.
+
+O SQLite é inicializado mesmo com dashboard desabilitado e roda no processo
+da aplicação. O banco, o JSONL e os JPGs são criados com 0600. No POSIX, a
+pasta de evidências, `snapshots/` e a pasta do SQLite precisam pertencer ao
+usuário efetivo. Na partida, pastas próprias sem escrita para grupo/outros
+(por exemplo, 0755) são ajustadas para 0700; pastas de outro dono ou
+graváveis por grupo/outros são recusadas. Antes de gravar ou descartar, o app
+confere que cada pasta continua a mesma, com modo 0700 e sem link. Cada
+ancestral deve pertencer ao usuário ou ao root e não permitir escrita por
+grupo/outros, exceto diretórios com sticky bit (como `/tmp`); links no
+caminho só são seguidos se pertencerem ao usuário ou ao root. No Windows, a
+aplicação não valida ACLs.
+
+A retenção roda na partida e a cada hora com um único instante de corte por
+ciclo (agora menos `retention_days`), aplicado aos JPGs, ao JSONL (pelo `ts`
+de cada linha) e ao SQLite. Um JPG vinculado a eventos fica enquanto algum
+deles estiver dentro da retenção; quando todos vencem, o arquivo é apagado
+independentemente da data. Um JPG órfão, sem referência no SQLite, vence pela
+data de modificação. Se um JPG vinculado não puder ser apagado, os eventos
+que o referenciam continuam no SQLite até um ciclo seguinte; se a consulta
+das referências falhar, só são apagados eventos vencidos sem snapshot. As
+consultas do dashboard também filtram eventos vencidos independentemente do
+descarte físico.
 
 Além do loop principal e das threads de captura (que também podem emitir
 eventos), há threads do servidor HTTP e de suas requisições, de ping SSE

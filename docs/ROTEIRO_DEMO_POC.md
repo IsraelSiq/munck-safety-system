@@ -139,7 +139,8 @@ os outros cartões. Copie `snapshot` de uma entrada crítica e abra
 evento ainda aparece e `snapshot` fica nulo. O arquivo, quando gravado,
 `snapshot_<timestamp>_<camera_id>_INTRUSION_START.jpg` fica em
 `$DEMO/snapshots/`: é o JPEG do frame da confirmação, sem as anotações
-do MJPEG. O log do dashboard não tem link direto para o JPEG.
+do MJPEG, reduzido para no máximo 640 px no lado maior e qualidade 70
+(o frame usado na detecção não é alterado). O log do dashboard não tem link direto para o JPEG.
 [Publicação][publish], [rotas][routes], [consulta][store],
 [gravação][jpeg], [serviço de snapshots][snapshot-route].
 
@@ -223,15 +224,22 @@ faz parte da apresentação nominal aprovada. [Parada][stop],
   `$DEMO` e a encerra no mesmo dia da demonstração. Nada dessa pasta sai da
   máquina.
 - **Pasta privada:** o app cria `--evidence-dir` e `snapshots/` com `0700` e o
-  banco com `0600`, e recusa iniciar se uma delas for um link. Use uma pasta
-  nova por rodada, em disco local.
+  banco com `0600`. No Linux, se a pasta já existir, for do seu usuário e não
+  tiver escrita para grupo/outros (por exemplo, `0755`), a partida a ajusta
+  para `0700`. O app recusa iniciar se uma delas for link, pertencer a outro
+  usuário ou for gravável por grupo/outros. As pastas acima dela devem
+  pertencer ao seu usuário ou ao root e não permitir escrita por grupo/outros,
+  exceto diretórios com sticky bit, como `/tmp`. Use uma pasta nova por
+  rodada, em disco local.
 - **Retenção automática:** `dashboard.retention_days` (mínimo 1, padrão 30) é
   aplicado na partida, antes de o dashboard escutar, e depois a cada hora: apaga
   eventos do SQLite (com `secure_delete` e checkpoint do WAL), os
-  `snapshot_*.jpg` vencidos de `snapshots/` (inclusive órfãos e os que versões
-  anteriores gravavam na raiz, movidos para `snapshots/` na partida; em colisão de
-  nome, o antigo entra como `snapshot_legacyN_*` e vence pelo próprio mtime) e as linhas
-  vencidas de `events.jsonl`. Links não são seguidos e falhas de descarte são
+  `snapshot_*.jpg` vencidos de `snapshots/` e as linhas vencidas de
+  `events.jsonl`, com o mesmo instante de corte. Um JPG referenciado fica
+  enquanto algum evento dele estiver na retenção; JPGs órfãos (inclusive os que
+  versões anteriores gravavam na raiz, movidos para `snapshots/` na partida; em
+  colisão de nome, o antigo entra como `snapshot_legacyN_*`) vencem pelo próprio
+  mtime. Links não são seguidos e falhas de descarte são
   registradas só com o nome do arquivo e o tipo do erro.
 - **Encerramento da rodada:**
   1. Pare o app com Ctrl+C e espere `system_stopped`; o encerramento trunca o
@@ -312,8 +320,8 @@ As observações abaixo são dessa rodada, não resultados finais do
 [exit]: ../src/munck_safety/rules/engine.py#L229-L265
 [banner]: ../src/munck_safety/dashboard/server.py#L417-L490
 [styles]: ../src/munck_safety/dashboard/server.py#L92-L119
-[alarm]: ../src/munck_safety/alarm/manager.py#L31-L36
-[jpeg]: ../src/munck_safety/alarm/manager.py#L178-L195
+[alarm]: ../src/munck_safety/alarm/manager.py#L35-L41
+[jpeg]: ../src/munck_safety/alarm/manager.py#L242-L266
 [loop]: ../src/munck_safety/app.py#L229-L295
 [publish]: ../src/munck_safety/app.py#L107-L120
 [sse]: ../src/munck_safety/dashboard/server.py#L1178-L1221
@@ -327,7 +335,7 @@ As observações abaixo são dessa rodada, não resultados finais do
 [camera-state]: ../src/munck_safety/dashboard/server.py#L1124-L1152
 [stream-lost]: ../src/munck_safety/app.py#L189-L197
 [sse-stop]: ../src/munck_safety/dashboard/server.py#L1419-L1450
-[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1229-L1270
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1685-L1726
 [sync]: ../src/munck_safety/dashboard/server.py#L678-L759
 [phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
 [blender]: https://github.com/IsraelSiq/munck-safety-system/pull/36
