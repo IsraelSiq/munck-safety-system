@@ -139,7 +139,8 @@ os outros cartões. Copie `snapshot` de uma entrada crítica e abra
 evento ainda aparece e `snapshot` fica nulo. O arquivo, quando gravado,
 `snapshot_<timestamp>_<camera_id>_INTRUSION_START.jpg` fica em
 `$DEMO/snapshots/`: é o JPEG do frame da confirmação, sem as anotações
-do MJPEG. O log do dashboard não tem link direto para o JPEG.
+do MJPEG, reduzido para no máximo 640 px no lado maior e qualidade 70
+(o frame usado na detecção não é alterado). O log do dashboard não tem link direto para o JPEG.
 [Publicação][publish], [rotas][routes], [consulta][store],
 [gravação][jpeg], [serviço de snapshots][snapshot-route].
 
@@ -223,15 +224,22 @@ faz parte da apresentação nominal aprovada. [Parada][stop],
   `$DEMO` e a encerra no mesmo dia da demonstração. Nada dessa pasta sai da
   máquina.
 - **Pasta privada:** o app cria `--evidence-dir` e `snapshots/` com `0700` e o
-  banco com `0600`, e recusa iniciar se uma delas for um link. Use uma pasta
-  nova por rodada, em disco local.
+  banco com `0600`. No Linux, se a pasta já existir, for do seu usuário e não
+  tiver escrita para grupo/outros (por exemplo, `0755`), a partida a ajusta
+  para `0700`. O app recusa iniciar se uma delas for link, pertencer a outro
+  usuário ou for gravável por grupo/outros. As pastas acima dela devem
+  pertencer ao seu usuário ou ao root e não permitir escrita por grupo/outros,
+  exceto diretórios com sticky bit, como `/tmp`. Use uma pasta nova por
+  rodada, em disco local.
 - **Retenção automática:** `dashboard.retention_days` (mínimo 1, padrão 30) é
   aplicado na partida, antes de o dashboard escutar, e depois a cada hora: apaga
   eventos do SQLite (com `secure_delete` e checkpoint do WAL), os
-  `snapshot_*.jpg` vencidos de `snapshots/` (inclusive órfãos e os que versões
-  anteriores gravavam na raiz, movidos para `snapshots/` na partida; em colisão de
-  nome, o antigo entra como `snapshot_legacyN_*` e vence pelo próprio mtime) e as linhas
-  vencidas de `events.jsonl`. Links não são seguidos e falhas de descarte são
+  `snapshot_*.jpg` vencidos de `snapshots/` e as linhas vencidas de
+  `events.jsonl`, com o mesmo instante de corte. Um JPG referenciado fica
+  enquanto algum evento dele estiver na retenção; JPGs órfãos (inclusive os que
+  versões anteriores gravavam na raiz, movidos para `snapshots/` na partida; em
+  colisão de nome, o antigo entra como `snapshot_legacyN_*`) vencem pelo próprio
+  mtime. Links não são seguidos e falhas de descarte são
   registradas só com o nome do arquivo e o tipo do erro.
 - **Encerramento da rodada:**
   1. Pare o app com Ctrl+C e espere `system_stopped`; o encerramento trunca o
@@ -298,37 +306,37 @@ As observações abaixo são dessa rodada, não resultados finais do
 
 [cfg]: ../config/blender_4cameras.json#L1-L183
 [legacy]: ../src/munck_safety/web_server.py#L189-L195
-[geo]: ../src/munck_safety/rules/engine.py#L301-L303
-[foot]: ../src/munck_safety/models.py#L73-L100
-[startup]: ../src/munck_safety/app.py#L77-L210
+[geo]: ../src/munck_safety/rules/engine.py#L322-L324
+[foot]: ../src/munck_safety/models.py#L74-L101
+[startup]: ../src/munck_safety/app.py#L86-L235
 [detector]: ../src/munck_safety/detector/person_detector.py#L76-L134
-[mjpeg]: ../src/munck_safety/app.py#L353-L383
-[client]: ../src/munck_safety/dashboard/server.py#L500-L563
-[routes]: ../src/munck_safety/dashboard/server.py#L954-L1015
+[mjpeg]: ../src/munck_safety/app.py#L386-L414
+[client]: ../src/munck_safety/dashboard/server.py#L577-L640
+[routes]: ../src/munck_safety/dashboard/server.py#L1309-L1389
 [capture]: ../src/munck_safety/camera/capture.py#L93-L164
-[operation]: ../src/munck_safety/rules/engine.py#L113-L184
+[operation]: ../src/munck_safety/rules/engine.py#L134-L205
 [health]: ../src/munck_safety/utils/health.py#L53-L118
-[entry]: ../src/munck_safety/rules/engine.py#L186-L227
-[exit]: ../src/munck_safety/rules/engine.py#L229-L265
-[banner]: ../src/munck_safety/dashboard/server.py#L417-L490
-[styles]: ../src/munck_safety/dashboard/server.py#L92-L119
-[alarm]: ../src/munck_safety/alarm/manager.py#L31-L36
-[jpeg]: ../src/munck_safety/alarm/manager.py#L178-L195
-[loop]: ../src/munck_safety/app.py#L229-L295
-[publish]: ../src/munck_safety/app.py#L107-L120
-[sse]: ../src/munck_safety/dashboard/server.py#L1178-L1221
-[store]: ../src/munck_safety/dashboard/store.py#L145-L193
-[stop]: ../src/munck_safety/app.py#L319-L341
-[toggle]: ../src/munck_safety/dashboard/server.py#L332-L404
-[api-toggle]: ../src/munck_safety/dashboard/server.py#L1016-L1098
-[clear]: ../src/munck_safety/rules/engine.py#L267-L298
-[connection]: ../src/munck_safety/dashboard/server.py#L250-L330
-[camera]: ../src/munck_safety/dashboard/server.py#L564-L655
-[camera-state]: ../src/munck_safety/dashboard/server.py#L1124-L1152
-[stream-lost]: ../src/munck_safety/app.py#L189-L197
-[sse-stop]: ../src/munck_safety/dashboard/server.py#L1419-L1450
-[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1229-L1270
-[sync]: ../src/munck_safety/dashboard/server.py#L678-L759
+[entry]: ../src/munck_safety/rules/engine.py#L207-L248
+[exit]: ../src/munck_safety/rules/engine.py#L250-L286
+[banner]: ../src/munck_safety/dashboard/server.py#L494-L567
+[styles]: ../src/munck_safety/dashboard/server.py#L97-L124
+[alarm]: ../src/munck_safety/alarm/manager.py#L35-L41
+[jpeg]: ../src/munck_safety/alarm/manager.py#L242-L266
+[loop]: ../src/munck_safety/app.py#L254-L327
+[publish]: ../src/munck_safety/app.py#L116-L129
+[sse]: ../src/munck_safety/dashboard/server.py#L1634-L1677
+[store]: ../src/munck_safety/dashboard/store.py#L272-L320
+[stop]: ../src/munck_safety/app.py#L351-L373
+[toggle]: ../src/munck_safety/dashboard/server.py#L408-L481
+[api-toggle]: ../src/munck_safety/dashboard/server.py#L1390-L1554
+[clear]: ../src/munck_safety/rules/engine.py#L288-L319
+[connection]: ../src/munck_safety/dashboard/server.py#L324-L406
+[camera]: ../src/munck_safety/dashboard/server.py#L641-L746
+[camera-state]: ../src/munck_safety/dashboard/server.py#L1580-L1608
+[stream-lost]: ../src/munck_safety/app.py#L214-L222
+[sse-stop]: ../src/munck_safety/dashboard/server.py#L1888-L1919
+[snapshot-route]: ../src/munck_safety/dashboard/server.py#L1685-L1726
+[sync]: ../src/munck_safety/dashboard/server.py#L1025-L1106
 [phase3]: https://github.com/IsraelSiq/munck-safety-system/pull/34
 [blender]: https://github.com/IsraelSiq/munck-safety-system/pull/36
 [blender-loop]: https://github.com/IsraelSiq/munck-safety-system/pull/38
